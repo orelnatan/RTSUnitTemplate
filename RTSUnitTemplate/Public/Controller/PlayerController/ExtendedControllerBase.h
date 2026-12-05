@@ -360,6 +360,15 @@ public:
 	bool UpdateGhostRotation(AWorkArea* DraggedWorkArea);
 	void CancelGhostRotation();
 
+	// Allies: placement rules of the work area (bStrictPlacement / bPlacementRequiresVision). bServerCheck
+	// uses the authoritative tests (sight radii instead of the local fog texture, a little more leniency).
+	bool IsGhostPlacementBlocked(AWorkArea* Ghost, const AUnitBase* Placer, bool bServerCheck) const;
+
+	// Allies: keeps a blocked ghost red while it is dragged (checked ten times a second).
+	void UpdateGhostValidity(AWorkArea* Ghost, float DeltaSeconds);
+	float GhostValidityTimer = 0.f;
+	bool bGhostBlockedCached = false;
+
 	/**
 	 * Zusaetzliche Reichweite, ab der eine gezogene Baustelle an einem Gebaeude einrastet.
 	 *

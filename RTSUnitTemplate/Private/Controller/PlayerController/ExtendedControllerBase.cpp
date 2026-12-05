@@ -4015,6 +4015,63 @@ void AExtendedControllerBase::CancelGhostRotation()
 	GhostRotateWorkArea = nullptr;
 }
 
+// Allies: Generals style placement rules, see AWorkArea::bStrictPlacement / bPlacementRequiresVision.
+bool AExtendedControllerBase::IsGhostPlacementBlocked(AWorkArea* Ghost, const AUnitBase* Placer, bool bServerCheck) const
+{
+	if (!IsValid(Ghost) || Ghost->IsExtensionArea)
+	{
+		return false;
+	}
+	// Extractors stand ON a resource place, where workers gather - the unit/building rule does not fit there.
+	if (Ghost->bStrictPlacement && !Ghost->bPlaceOnResource)
+	{
+		// Server positions trail the client a little; the extra cm keep a green ghost from being refused.
+		if (const AActor* Blocker = Ghost->FindPlacementBlocker(bServerCheck ? 40.f : 0.f))
+		{
+			if (bServerCheck)
+			{
+				UE_LOG(LogTemp, Log, TEXT("[Placement] %s refused: %s stands on the site."), *Ghost->GetName(), *Blocker->GetName());
+			}
+			return true;
+		}
+	}
+	// Vision is a human rule: the AI drops under its camera and has no fog view of its own.
+	if (Ghost->bPlacementRequiresVision && !bIsAi)
+	{
+		const bool bSeen = bServerCheck
+			? Ghost->IsFootprintSeenByTeam(Placer ? Placer->TeamId : SelectableTeamId)
+			: Ghost->IsFootprintRevealedLocally(SelectableTeamId);
+		if (!bSeen)
+		{
+			if (bServerCheck)
+			{
+				UE_LOG(LogTemp, Log, TEXT("[Placement] %s refused: not in sight."), *Ghost->GetName());
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+void AExtendedControllerBase::UpdateGhostValidity(AWorkArea* Ghost, float DeltaSeconds)
+{
+	if (!IsValid(Ghost) || (!Ghost->bStrictPlacement && !Ghost->bPlacementRequiresVision))
+	{
+		return;
+	}
+	GhostValidityTimer -= DeltaSeconds;
+	if (GhostValidityTimer <= 0.f)
+	{
+		GhostValidityTimer = 0.1f;
+		bGhostBlockedCached = IsGhostPlacementBlocked(Ghost, SelectedUnits.Num() > 0 ? SelectedUnits[0] : nullptr, false);
+	}
+	if (bGhostBlockedCached)
+	{
+		// Restarts the highlight timer, so the ghost stays red as long as it is blocked.
+		Ghost->TemporarilyChangeMaterial();
+	}
+}
+
 void AExtendedControllerBase::MoveWorkArea_Local(float DeltaSeconds)
 {
     // Ensure we have a unit and a dragged work area
@@ -4063,12 +4120,14 @@ void AExtendedControllerBase::MoveWorkArea_Local(float DeltaSeconds)
     // Allies: while LMB holds the ghost anchored, turn it instead of moving it.
     if (UpdateGhostRotation(DraggedWorkArea))
     {
+        UpdateGhostValidity(DraggedWorkArea, DeltaSeconds); // Allies
         return;
     }
 
     // Non-extension areas: use simplified path first
     if (MoveWorkArea_Local_Simplified(DeltaSeconds))
     {
+        UpdateGhostValidity(DraggedWorkArea, DeltaSeconds); // Allies
         return;
     }
 
@@ -7314,6 +7373,38 @@ bool AExtendedControllerBase::DropWorkAreaForUnit(AUnitBase* UnitBase, bool bWor
 				CancelCurrentAbility(UnitBase);
 				SendWorkerToBase(UnitBase);
 				return true;
+			}
+		}
+
+		// Allies: Generals style placement rules, decided on the server. A human's client already refuses a
+		// red ghost before sending it, so this only fires on a client/server mismatch (or for the AI) - then
+		// the order is cancelled the template way.
+		if (!bIsExtensionArea && IsGhostPlacementBlocked(DraggedWorkArea, UnitBase, /*bServerCheck=*/true))
+		{
+			if (InDropWorkAreaFailedSound)
+			{
+				Client_PlaySound2D(InDropWorkAreaFailedSound);
+			}
+			DraggedWorkArea->Destroy();
+			UnitBase->BuildArea = nullptr;
+			UnitBase->CurrentDraggedWorkArea = nullptr;
+			CancelCurrentAbility(UnitBase);
+			SendWorkerToBase(UnitBase);
+			return true;
+		}
+
+		// Allies: the accepted site is not walkable from now on, on every machine (rotation travels as a
+		// parameter: the area's own rotation does not replicate). Removed when the building cuts its own
+		// hole, or in AWorkArea::EndPlay.
+		if (!bIsExtensionArea && DraggedWorkArea->bBlockSiteForUnits)
+		{
+			FVector SiteCenter, SiteHalf;
+			float SiteYaw = 0.f;
+			if (DraggedWorkArea->GetPlacementFootprint(SiteCenter, SiteHalf, SiteYaw))
+			{
+				const float Pad = DraggedWorkArea->SiteObstaclePadding;
+				DraggedWorkArea->Multicast_RegisterSiteObstacle(SiteCenter,
+					FVector(SiteHalf.X + Pad, SiteHalf.Y + Pad, FMath::Max(SiteHalf.Z, 300.f)), SiteYaw);
 			}
 		}
 

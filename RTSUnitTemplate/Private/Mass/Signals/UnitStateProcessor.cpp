@@ -2858,6 +2858,8 @@ void UUnitStateProcessor::HandleSpawnBuildingRequest(FName SignalName, TArray<FM
 										UnitBase->BuildArea->Building = SpawnedBuilding;
 
 									if (NewUnit->HasAuthority() && !NewUnit->NavObstacleProxy) NewUnit->Multicast_RegisterBuildingAsObstacle();
+									// Allies: the building cut its own hole - the site's (bBlockSiteForUnits) can go.
+									if (NewUnit->HasAuthority() && UnitBase->BuildArea) UnitBase->BuildArea->Multicast_UnregisterSiteObstacle();
 
 									if (NewUnit->bUseSkeletalMovement)
 									{

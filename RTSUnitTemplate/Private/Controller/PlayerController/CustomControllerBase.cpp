@@ -4453,6 +4453,18 @@ void ACustomControllerBase::LeftClickPressedMass()
                 }
             }
 
+            // Allies: a red ghost (placement rules) is not sent at all - it stays in hand, like in Zero Hour.
+            if (SelectedUnits.Num() > 0 && SelectedUnits[0] && SelectedUnits[0]->CurrentDraggedWorkArea
+                && IsGhostPlacementBlocked(SelectedUnits[0]->CurrentDraggedWorkArea, SelectedUnits[0], /*bServerCheck=*/false))
+            {
+                if (DropWorkAreaFailedSound)
+                {
+                    UGameplayStatics::PlaySound2D(this, DropWorkAreaFailedSound, GetSoundMultiplier());
+                }
+                WriteSelectionDiag(TEXT("LeftClickPressedMass"), TEXT("GhostBlocked"));
+                return;
+            }
+
             // Send client work area transform (if any) to ensure server has the same placement
             bool bHasClientWorkAreaTransform = false;
             FTransform ClientWorkAreaTransform;
@@ -5817,8 +5829,18 @@ void ACustomControllerBase::LeftClickReleasedMass()
 	{
 		AWorkArea* Ghost = GhostRotateWorkArea;
 		CancelGhostRotation();
-		if (IsValid(Ghost) && !Ghost->AreaDropped && SelectedUnits.Num() > 0 && SelectedUnits[0]
-			&& SelectedUnits[0]->CurrentDraggedWorkArea == Ghost)
+		const bool bGhostStillHeld = IsValid(Ghost) && !Ghost->AreaDropped && SelectedUnits.Num() > 0 && SelectedUnits[0]
+			&& SelectedUnits[0]->CurrentDraggedWorkArea == Ghost;
+		// Allies: a red ghost stays in hand (fail sound); it keeps the turned angle for the next try.
+		if (bGhostStillHeld && IsGhostPlacementBlocked(Ghost, SelectedUnits[0], /*bServerCheck=*/false))
+		{
+			if (DropWorkAreaFailedSound)
+			{
+				UGameplayStatics::PlaySound2D(this, DropWorkAreaFailedSound, GetSoundMultiplier());
+			}
+			WriteSelectionDiag(TEXT("LeftClickReleasedMass"), TEXT("GhostBlocked"));
+		}
+		else if (bGhostStillHeld)
 		{
 			WriteSelectionDiag(TEXT("LeftClickReleasedMass"), TEXT("GhostRotateDrop"));
 			// The mouse is already up: the selection follow-up of this click must not start a marquee.

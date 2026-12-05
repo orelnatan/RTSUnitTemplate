@@ -757,4 +757,52 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = RTSUnitTemplate)
 	bool GetAreaDropped() const { return AreaDropped; }
+
+	// ---------------------------------------------------------------------------------------------
+	// Allies: Generals style placement rules. All off by default = template behavior.
+	// ---------------------------------------------------------------------------------------------
+
+	// Allies: the ghost is invalid (red, drop refused) on ground units of any team (the builder included),
+	// on buildings and on other build sites. Measured on the rotated footprint. Flying units never block.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement")
+	bool bStrictPlacement = false;
+
+	// Allies: human players may only place where their team (or an ally) sees right now. No explored memory.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement")
+	bool bPlacementRequiresVision = false;
+
+	// Allies: from the drop until the building stands, the site is a nav obstacle (not walkable).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement")
+	bool bBlockSiteForUnits = false;
+
+	// Allies: how deep (cm) something may reach into the footprint before it counts. Touching is fine.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement", meta = (ClampMin = "0"))
+	float PlacementTolerance = 10.f;
+
+	// Allies: extra margin (cm) around the site's nav obstacle.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement")
+	float SiteObstaclePadding = 10.f;
+
+	/** Allies: the footprint as a box turned with the area: center, half size (X/Y in the area's frame, Z), yaw. */
+	bool GetPlacementFootprint(FVector& OutCenter, FVector& OutHalfSize, float& OutYaw) const;
+
+	/** Allies: first unit / building / build site standing on the footprint, or null. ExtraTolerance widens the leniency. */
+	const AActor* FindPlacementBlocker(float ExtraTolerance = 0.f) const;
+
+	/** Allies: local check - is the whole footprint revealed in this machine's fog of war? */
+	bool IsFootprintRevealedLocally(int32 ViewerTeamId) const;
+
+	/** Allies: server check - does any unit/building of InTeamId or an ally see the whole footprint? */
+	bool IsFootprintSeenByTeam(int32 InTeamId) const;
+
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_RegisterSiteObstacle(FVector Center, FVector Extent, float Yaw);
+
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_UnregisterSiteObstacle();
+
+	void RemoveSiteObstacleLocal();
+
+	UPROPERTY(Transient)
+	TObjectPtr<AActor> SiteObstacleProxy = nullptr;
 };

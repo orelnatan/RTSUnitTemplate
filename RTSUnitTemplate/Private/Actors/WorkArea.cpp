@@ -17,6 +17,16 @@
 #include "Engine/Texture.h"
 #include "Actors/FogActor.h"   // IsWorldPositionRevealed (fog gate for planned build sites)
 #include "Controller/PlayerController/CustomControllerBase.h"   // AlliedTeamsMask
+// Allies: placement rules (FindPlacementBlocker, fog checks, site nav obstacle)
+#include "Characters/Unit/ConstructionUnit.h"
+#include "Mass/MassActorBindingComponent.h"
+#include "System/PlayerTeamSubsystem.h"
+#include "Core/CollisionUtils.h"
+#include "Components/BoxComponent.h"
+#include "NavModifierComponent.h"
+#include "NavAreas/NavArea_Obstacle.h"
+#include "NavigationSystem.h"
+#include "GAS/AttributeSetBase.h"
 
 
 namespace
@@ -1436,6 +1446,9 @@ void AWorkArea::SetupMID()
 
 void AWorkArea::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// Allies: a cancelled, refused or finished site gives its ground back on every machine.
+	RemoveSiteObstacleLocal();
+
 	// [Bauweg] Stufe 2.5: Bilanz je Baustelle. Eine Flaeche, die ohne Gebaeude verschwindet, hat
 	// entweder nie einen Arbeiter gesehen (dann liegt es an der Zuweisung) oder doch (dann am Weg
 	// oder am Abbruch). Nur mit dieser Unterscheidung ist die 9-Prozent-Quote zu erklaeren.
@@ -1955,4 +1968,354 @@ void AWorkArea::RespawnConsumedWorker()
 
 	// Nur einmal ersetzen.
 	ConsumedWorkerClass = nullptr;
+}
+
+// =================================================================================================
+// Allies: Generals style placement rules (bStrictPlacement, bPlacementRequiresVision, bBlockSiteForUnits)
+// =================================================================================================
+
+namespace AlliesPlacement
+{
+	/** A footprint on the ground: center, half size along its own axes, and those axes. */
+	struct FFoot
+	{
+		FVector2D Center = FVector2D::ZeroVector;
+		FVector2D Half = FVector2D::ZeroVector;
+		FVector2D AxisX = FVector2D(1.f, 0.f);
+		FVector2D AxisY = FVector2D(0.f, 1.f);
+
+		FFoot() = default;
+		FFoot(const FVector& InCenter, const FVector2D& InHalf, float Yaw)
+			: Center(InCenter.X, InCenter.Y), Half(InHalf)
+		{
+			const float Rad = FMath::DegreesToRadians(Yaw);
+			AxisX = FVector2D(FMath::Cos(Rad), FMath::Sin(Rad));
+			AxisY = FVector2D(-AxisX.Y, AxisX.X);
+		}
+
+		float ProjectedRadius(const FVector2D& Axis) const
+		{
+			return Half.X * FMath::Abs(FVector2D::DotProduct(AxisX, Axis))
+				 + Half.Y * FMath::Abs(FVector2D::DotProduct(AxisY, Axis));
+		}
+
+		FVector2D Corner(float SX, float SY) const
+		{
+			return Center + AxisX * (Half.X * SX) + AxisY * (Half.Y * SY);
+		}
+	};
+
+	/** Two turned boxes overlap (separating axis test on the four box axes). */
+	bool Overlaps(const FFoot& A, const FFoot& B)
+	{
+		const FVector2D D = B.Center - A.Center;
+		const FVector2D Axes[4] = { A.AxisX, A.AxisY, B.AxisX, B.AxisY };
+		for (const FVector2D& Axis : Axes)
+		{
+			if (FMath::Abs(FVector2D::DotProduct(D, Axis)) >= A.ProjectedRadius(Axis) + B.ProjectedRadius(Axis))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** A circle (unit) reaches into the turned box. */
+	bool Overlaps(const FFoot& Box, const FVector2D& P, float Radius)
+	{
+		const FVector2D D = P - Box.Center;
+		const FVector2D Local(FVector2D::DotProduct(D, Box.AxisX), FVector2D::DotProduct(D, Box.AxisY));
+		const FVector2D Closest(FMath::Clamp(Local.X, -Box.Half.X, Box.Half.X), FMath::Clamp(Local.Y, -Box.Half.Y, Box.Half.Y));
+		return FVector2D::DistSquared(Local, Closest) < FMath::Square(FMath::Max(Radius, 0.f));
+	}
+
+	bool IsDead(const AUnitBase* Unit)
+	{
+		return !IsValid(Unit) || Unit->GetUnitState() == UnitData::Dead
+			|| (Unit->Attributes && Unit->Attributes->GetHealth() <= 0.f);
+	}
+
+	/** Footprint of a placed building: its BoxCollision-tagged box, else its capsule as a square. */
+	FFoot BuildingFoot(const AUnitBase* Building)
+	{
+		if (const UBoxComponent* Box = FCollisionUtils::FindTaggedBoxComponent(Building))
+		{
+			const FVector Ext = Box->GetScaledBoxExtent();
+			return FFoot(Box->GetComponentLocation(), FVector2D(Ext.X, Ext.Y), Box->GetComponentRotation().Yaw);
+		}
+		float R = 50.f;
+		if (const UCapsuleComponent* Capsule = Building->GetCapsuleComponent())
+		{
+			R = Capsule->GetScaledCapsuleRadius();
+		}
+		return FFoot(Building->GetMassActorLocation(), FVector2D(R, R), Building->GetActorRotation().Yaw);
+	}
+
+	/** Nine sample points over the footprint: center, edge middles, corners (slightly inside). */
+	void SamplePoints(const FFoot& Foot, TArray<FVector2D, TInlineAllocator<9>>& Out)
+	{
+		static const float S = 0.95f;
+		for (int32 X = -1; X <= 1; ++X)
+		{
+			for (int32 Y = -1; Y <= 1; ++Y)
+			{
+				Out.Add(Foot.Corner(X * S, Y * S));
+			}
+		}
+	}
+}
+
+bool AWorkArea::GetPlacementFootprint(FVector& OutCenter, FVector& OutHalfSize, float& OutYaw) const
+{
+	if (!Mesh)
+	{
+		return false;
+	}
+	// The mesh box in the area's own frame - turning the area must not grow it (a world box would).
+	const FBoxSphereBounds Local = Mesh->CalcBounds(Mesh->GetRelativeTransform());
+	OutCenter = GetActorTransform().TransformPosition(Local.Origin);
+	OutHalfSize = Local.BoxExtent * GetActorScale3D().GetAbs();
+	OutYaw = GetActorRotation().Yaw;
+	return OutHalfSize.X > 1.f && OutHalfSize.Y > 1.f;
+}
+
+const AActor* AWorkArea::FindPlacementBlocker(float ExtraTolerance) const
+{
+	using namespace AlliesPlacement;
+
+	UWorld* World = GetWorld();
+	FVector Center, Half;
+	float Yaw = 0.f;
+	if (!World || !GetPlacementFootprint(Center, Half, Yaw))
+	{
+		return nullptr;
+	}
+	const float Tol = FMath::Max(0.f, PlacementTolerance + ExtraTolerance);
+	const FFoot Own(Center, FVector2D(FMath::Max(1.f, Half.X - Tol), FMath::Max(1.f, Half.Y - Tol)), Yaw);
+	const float Reach = Own.Half.Size();
+
+	// Units and buildings. Flying units never block; the site's own construction unit is covered by the
+	// site check below.
+	for (TActorIterator<AUnitBase> It(World); It; ++It)
+	{
+		const AUnitBase* Unit = *It;
+		if (IsDead(Unit) || Unit->IsUnitFlying() || Unit->IsA(AConstructionUnit::StaticClass()))
+		{
+			continue;
+		}
+		const FVector Loc = Unit->GetMassActorLocation();
+		if (Unit->IsA(ABuildingBase::StaticClass()))
+		{
+			const FFoot Other = BuildingFoot(Unit);
+			if (FVector2D::Distance(Own.Center, Other.Center) < Reach + Other.Half.Size() && Overlaps(Own, Other))
+			{
+				return Unit;
+			}
+			continue;
+		}
+		const float Radius = Unit->GetCapsuleComponent() ? Unit->GetCapsuleComponent()->GetScaledCapsuleRadius() : 50.f;
+		const FVector2D P(Loc.X, Loc.Y);
+		if (FVector2D::Distance(Own.Center, P) < Reach + Radius && Overlaps(Own, P, Radius))
+		{
+			return Unit;
+		}
+	}
+
+	// Other build sites (placed, not just someone's ghost) and no-build zones.
+	for (TActorIterator<AWorkArea> It(World); It; ++It)
+	{
+		const AWorkArea* Other = *It;
+		if (!IsValid(Other) || Other == this || Other->FinishedBuilding)
+		{
+			continue;
+		}
+		const bool bSite = Other->Type == WorkAreaData::BuildArea
+			&& (Other->PlannedBuilding || Other->AreaDropped || Other->ConstructionUnit);
+		if (!bSite && !Other->IsNoBuildZone)
+		{
+			continue;
+		}
+		FVector OC, OH;
+		float OYaw = 0.f;
+		if (!Other->GetPlacementFootprint(OC, OH, OYaw))
+		{
+			continue;
+		}
+		const FFoot OtherFoot(OC, FVector2D(OH.X, OH.Y), OYaw);
+		if (FVector2D::Distance(Own.Center, OtherFoot.Center) < Reach + OtherFoot.Half.Size() && Overlaps(Own, OtherFoot))
+		{
+			return Other;
+		}
+	}
+	return nullptr;
+}
+
+bool AWorkArea::IsFootprintRevealedLocally(int32 ViewerTeamId) const
+{
+	using namespace AlliesPlacement;
+
+	UWorld* World = GetWorld();
+	FVector Center, Half;
+	float Yaw = 0.f;
+	if (!World || !GetPlacementFootprint(Center, Half, Yaw))
+	{
+		return true;
+	}
+	// Same fog actor choice as the fog gate above: the viewer's team, else the single untagged one.
+	AFogActor* Fog = nullptr;
+	AFogActor* AnyFog = nullptr;
+	for (TActorIterator<AFogActor> It(World); It; ++It)
+	{
+		AnyFog = *It;
+		if (AnyFog->TeamId == ViewerTeamId)
+		{
+			Fog = AnyFog;
+			break;
+		}
+	}
+	if (!Fog) Fog = AnyFog;
+	if (!Fog)
+	{
+		return true;   // level without fog of war
+	}
+
+	TArray<FVector2D, TInlineAllocator<9>> Points;
+	SamplePoints(FFoot(Center, FVector2D(Half.X, Half.Y), Yaw), Points);
+	for (const FVector2D& P : Points)
+	{
+		if (!Fog->IsWorldPositionRevealed(FVector(P.X, P.Y, Center.Z)))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool AWorkArea::IsFootprintSeenByTeam(int32 InTeamId) const
+{
+	using namespace AlliesPlacement;
+
+	UWorld* World = GetWorld();
+	FVector Center, Half;
+	float Yaw = 0.f;
+	if (!World || !GetPlacementFootprint(Center, Half, Yaw))
+	{
+		return true;
+	}
+	const FFoot Foot(Center, FVector2D(Half.X, Half.Y), Yaw);
+	const float FootReach = Foot.Half.Size();
+	// The fog texture is coarse; on the server a little extra sight keeps a green ghost from being refused.
+	const float SightLeniency = 100.f;
+
+	const UPlayerTeamSubsystem* Teams = World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UPlayerTeamSubsystem>() : nullptr;
+
+	struct FSeer { FVector2D Pos; float Radius; };
+	TArray<FSeer, TInlineAllocator<32>> Seers;
+	for (TActorIterator<AUnitBase> It(World); It; ++It)
+	{
+		const AUnitBase* Unit = *It;
+		if (IsDead(Unit) || !Unit->MassActorBindingComponent)
+		{
+			continue;
+		}
+		const bool bFriendly = Unit->TeamId == InTeamId || (Teams && Teams->IsAllied(InTeamId, Unit->TeamId));
+		if (!bFriendly)
+		{
+			continue;
+		}
+		const FVector Loc = Unit->GetMassActorLocation();
+		const float Sight = Unit->MassActorBindingComponent->SightRadius + SightLeniency;
+		const FVector2D P(Loc.X, Loc.Y);
+		if (FVector2D::Distance(P, Foot.Center) < Sight + FootReach)
+		{
+			Seers.Add({ P, Sight });
+		}
+	}
+
+	TArray<FVector2D, TInlineAllocator<9>> Points;
+	SamplePoints(Foot, Points);
+	for (const FVector2D& P : Points)
+	{
+		bool bSeen = false;
+		for (const FSeer& Seer : Seers)
+		{
+			if (FVector2D::DistSquared(P, Seer.Pos) <= FMath::Square(Seer.Radius))
+			{
+				bSeen = true;
+				break;
+			}
+		}
+		if (!bSeen)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void AWorkArea::Multicast_RegisterSiteObstacle_Implementation(FVector Center, FVector Extent, float Yaw)
+{
+	if (IsValid(SiteObstacleProxy))
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	SiteObstacleProxy = World->SpawnActor<AActor>();
+	if (!SiteObstacleProxy)
+	{
+		return;
+	}
+
+	// The NavModifier has no collision to measure, so it uses FailsafeExtent turned by the proxy's rotation.
+	UBoxComponent* BoxComp = NewObject<UBoxComponent>(SiteObstacleProxy);
+	BoxComp->SetWorldLocationAndRotation(Center, FRotator(0.f, Yaw, 0.f));
+	BoxComp->SetBoxExtent(Extent, false);
+	BoxComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SiteObstacleProxy->SetRootComponent(BoxComp);
+	BoxComp->RegisterComponent();
+
+	UNavModifierComponent* ModComp = NewObject<UNavModifierComponent>(SiteObstacleProxy);
+	ModComp->SetAreaClass(UNavArea_Obstacle::StaticClass());
+	ModComp->FailsafeExtent = Extent;
+	ModComp->RegisterComponent();
+
+	if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+	{
+		NavSys->AddDirtyArea(BoxComp->Bounds.GetBox(), ENavigationDirtyFlag::All);
+	}
+}
+
+void AWorkArea::Multicast_UnregisterSiteObstacle_Implementation()
+{
+	RemoveSiteObstacleLocal();
+}
+
+void AWorkArea::RemoveSiteObstacleLocal()
+{
+	if (!IsValid(SiteObstacleProxy))
+	{
+		SiteObstacleProxy = nullptr;
+		return;
+	}
+	FBox Dirty(ForceInit);
+	if (const UPrimitiveComponent* Root = Cast<UPrimitiveComponent>(SiteObstacleProxy->GetRootComponent()))
+	{
+		Dirty = Root->Bounds.GetBox();
+	}
+	SiteObstacleProxy->Destroy();
+	SiteObstacleProxy = nullptr;
+
+	UWorld* World = GetWorld();
+	if (Dirty.IsValid && World)
+	{
+		if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+		{
+			NavSys->AddDirtyArea(Dirty, ENavigationDirtyFlag::All);
+		}
+	}
 }
