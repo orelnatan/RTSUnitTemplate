@@ -2150,6 +2150,77 @@ const AActor* AWorkArea::FindPlacementBlocker(float ExtraTolerance) const
 	return nullptr;
 }
 
+bool AWorkArea::IsGroundSuitableForPlacement(float ExtraStepTolerance, FString* OutReason) const
+{
+	using namespace AlliesPlacement;
+
+	if (!bRequireFlatGround && !bRequireNavMeshUnderFootprint)
+	{
+		return true;
+	}
+	UWorld* World = GetWorld();
+	FVector Center, Half;
+	float Yaw = 0.f;
+	if (!World || !GetPlacementFootprint(Center, Half, Yaw))
+	{
+		return true;
+	}
+	const FFoot Foot(Center, FVector2D(Half.X, Half.Y), Yaw);
+
+	// A grid over the turned footprint, edges included (slightly inside, like the fog samples).
+	const float Spacing = FMath::Max(25.f, GroundProbeSpacing);
+	const int32 NX = FMath::Clamp(FMath::CeilToInt(2.f * Half.X / Spacing) + 1, 3, 9);
+	const int32 NY = FMath::Clamp(FMath::CeilToInt(2.f * Half.Y / Spacing) + 1, 3, 9);
+
+	// Only the static world counts as ground: landscape, rocks, cliffs. Units, buildings and ghosts are the
+	// other rules' business (and are not WorldStatic).
+	const FCollisionObjectQueryParams GroundObjects(ECC_WorldStatic);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AlliesGroundProbe), false);
+	Params.AddIgnoredActor(this);
+
+	UNavigationSystemV1* NavSys = bRequireNavMeshUnderFootprint
+		? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
+
+	float MinZ = TNumericLimits<float>::Max();
+	float MaxZ = TNumericLimits<float>::Lowest();
+	for (int32 IX = 0; IX < NX; ++IX)
+	{
+		for (int32 IY = 0; IY < NY; ++IY)
+		{
+			const float SX = (-1.f + 2.f * IX / (NX - 1)) * 0.95f;
+			const float SY = (-1.f + 2.f * IY / (NY - 1)) * 0.95f;
+			const FVector2D P = Foot.Corner(SX, SY);
+
+			FHitResult Hit;
+			if (!World->LineTraceSingleByObjectType(Hit, FVector(P.X, P.Y, Center.Z + 3000.f),
+				FVector(P.X, P.Y, Center.Z - 5000.f), GroundObjects, Params))
+			{
+				if (OutReason) *OutReason = TEXT("no ground under the footprint");
+				return false;
+			}
+			MinZ = FMath::Min(MinZ, (float)Hit.ImpactPoint.Z);
+			MaxZ = FMath::Max(MaxZ, (float)Hit.ImpactPoint.Z);
+
+			if (NavSys)
+			{
+				FNavLocation NavLoc;
+				if (!NavSys->ProjectPointToNavigation(Hit.ImpactPoint, NavLoc, FVector(50.f, 50.f, 150.f)))
+				{
+					if (OutReason) *OutReason = FString::Printf(TEXT("off navmesh at (%.0f, %.0f)"), P.X, P.Y);
+					return false;
+				}
+			}
+		}
+	}
+
+	if (bRequireFlatGround && MaxZ - MinZ > MaxGroundStep + FMath::Max(0.f, ExtraStepTolerance))
+	{
+		if (OutReason) *OutReason = FString::Printf(TEXT("ground step %.0f cm (max %.0f)"), MaxZ - MinZ, MaxGroundStep);
+		return false;
+	}
+	return true;
+}
+
 bool AWorkArea::IsFootprintRevealedLocally(int32 ViewerTeamId) const
 {
 	using namespace AlliesPlacement;

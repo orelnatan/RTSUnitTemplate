@@ -783,6 +783,25 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement")
 	float SiteObstaclePadding = 10.f;
 
+	// Allies: terrain rule - the ground under the footprint must be flat (no slope, mountainside, ditch, rock).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement")
+	bool bRequireFlatGround = false;
+
+	// Allies: largest height difference (cm) of the ground across the footprint.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement", meta = (ClampMin = "0"))
+	float MaxGroundStep = 75.f;
+
+	// Allies: distance (cm) between the ground probes (a grid of 3x3 up to 9x9 over the footprint).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement", meta = (ClampMin = "25"))
+	float GroundProbeSpacing = 150.f;
+
+	// Allies: terrain rule - every probe must stand on the navmesh (no cliff edge, drop or unwalkable spot).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTSUnitTemplate|Placement")
+	bool bRequireNavMeshUnderFootprint = false;
+
+	/** Allies: terrain rule check. True when the ground suits the footprint; OutReason says why not. */
+	bool IsGroundSuitableForPlacement(float ExtraStepTolerance, FString* OutReason = nullptr) const;
+
 	/** Allies: the footprint as a box turned with the area: center, half size (X/Y in the area's frame, Z), yaw. */
 	bool GetPlacementFootprint(FVector& OutCenter, FVector& OutHalfSize, float& OutYaw) const;
 

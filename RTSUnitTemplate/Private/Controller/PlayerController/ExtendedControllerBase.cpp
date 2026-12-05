@@ -4026,12 +4026,17 @@ bool AExtendedControllerBase::IsGhostPlacementBlocked(AWorkArea* Ghost, const AU
 	if (Ghost->bStrictPlacement && !Ghost->bPlaceOnResource)
 	{
 		// Server positions trail the client a little; the extra cm keep a green ghost from being refused.
-		if (const AActor* Blocker = Ghost->FindPlacementBlocker(bServerCheck ? 40.f : 0.f))
+		if (Ghost->FindPlacementBlocker(bServerCheck ? 40.f : 0.f))
 		{
-			if (bServerCheck)
-			{
-				UE_LOG(LogTemp, Log, TEXT("[Placement] %s refused: %s stands on the site."), *Ghost->GetName(), *Blocker->GetName());
-			}
+			return true;
+		}
+	}
+	// Allies: terrain rule (flat ground, navmesh under the whole footprint) - humans and the AI alike.
+	// Extractors sit on resource meshes, which are not flat ground by nature.
+	if ((Ghost->bRequireFlatGround || Ghost->bRequireNavMeshUnderFootprint) && !Ghost->bPlaceOnResource)
+	{
+		if (!Ghost->IsGroundSuitableForPlacement(bServerCheck ? 10.f : 0.f))
+		{
 			return true;
 		}
 	}
@@ -4043,10 +4048,6 @@ bool AExtendedControllerBase::IsGhostPlacementBlocked(AWorkArea* Ghost, const AU
 			: Ghost->IsFootprintRevealedLocally(SelectableTeamId);
 		if (!bSeen)
 		{
-			if (bServerCheck)
-			{
-				UE_LOG(LogTemp, Log, TEXT("[Placement] %s refused: not in sight."), *Ghost->GetName());
-			}
 			return true;
 		}
 	}
@@ -4055,7 +4056,8 @@ bool AExtendedControllerBase::IsGhostPlacementBlocked(AWorkArea* Ghost, const AU
 
 void AExtendedControllerBase::UpdateGhostValidity(AWorkArea* Ghost, float DeltaSeconds)
 {
-	if (!IsValid(Ghost) || (!Ghost->bStrictPlacement && !Ghost->bPlacementRequiresVision))
+	if (!IsValid(Ghost) || (!Ghost->bStrictPlacement && !Ghost->bPlacementRequiresVision
+		&& !Ghost->bRequireFlatGround && !Ghost->bRequireNavMeshUnderFootprint))
 	{
 		return;
 	}
