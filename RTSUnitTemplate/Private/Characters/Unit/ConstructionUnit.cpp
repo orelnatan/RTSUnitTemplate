@@ -178,7 +178,11 @@ void AConstructionUnit::SeedIndicatorFootprint(const AWorkArea* InWorkArea)
 		// rotated by the building-vs-site yaw delta so the drawn world rect matches.
 		if (const UBoxComponent* BuildingBox = FCollisionUtils::FindTaggedBoxTemplateOnClass(InWorkArea->BuildingClass))
 		{
-			const FVector Extent = BuildingBox->GetUnscaledBoxExtent();
+			// Allies: include the box's own scale. The Mass binding captures the SCALED extent
+			// (GetScaledBoxExtent, since 24.09.2026), so a scaled box gave the site a far smaller
+			// health bar / selection ring than the finished building. This is an unregistered
+			// component template, so take the relative scale instead of its world transform.
+			const FVector Extent = BuildingBox->GetUnscaledBoxExtent() * BuildingBox->GetRelativeScale3D().GetAbs();
 			const FVector2D LocalXY = RotatedAABBExtents2D(
 				FVector2D(Extent.X, Extent.Y),
 				InWorkArea->ServerMeshRotationBuilding.Yaw - OwnYaw);
