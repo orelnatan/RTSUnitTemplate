@@ -7465,6 +7465,25 @@ bool AExtendedControllerBase::DropWorkAreaForUnit(AUnitBase* UnitBase, bool bWor
 				SendWorkerToWork(UnitBase); // first area: dispatch worker, pay (if IsPaid), null CurrentDraggedWorkArea
 			}
 
+			// Allies: Zero Hour style - the construction site appears at placement, at 0 %, before the worker
+			// arrives (bSpawnConstructionUnitOnPlacement). Server only. The worker's 5-10 % spawn then finds
+			// the site and skips itself. In a Shift-chain the placing worker does not build this area, so the
+			// site starts without a worker.
+			if (!bIsExtensionArea && DraggedWorkArea->bSpawnConstructionUnitOnPlacement
+				&& !DraggedWorkArea->bConstructionUnitBuildsAlone && DraggedWorkArea->HasAuthority()
+				&& DraggedWorkArea->ConstructionUnitClass && !DraggedWorkArea->ConstructionUnit
+				&& !DraggedWorkArea->bConstructionUnitSpawned)
+			{
+				if (AUnitBase* PlacedSite = DraggedWorkArea->SpawnConstructionUnit(bChainedNoDispatch ? nullptr : UnitBase, 0.f))
+				{
+					DraggedWorkArea->bConstructionUnitSpawnedOnPlacement = true;
+					if (AConstructionUnit* PlacedSiteCU = Cast<AConstructionUnit>(PlacedSite))
+					{
+						PlacedSiteCU->CastTime = DraggedWorkArea->BuildTime;
+					}
+				}
+			}
+
 			// Shift-chain: immediately re-arm another WorkArea of the same type so the player can
 			// keep placing. Stops when Shift is released or the team can no longer afford the next.
 			// CurrentDraggedWorkArea is null here (cleared above), so SpawnWorkAreaReplicated spawns

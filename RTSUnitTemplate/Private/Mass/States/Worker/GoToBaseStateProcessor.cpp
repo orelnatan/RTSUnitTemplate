@@ -141,6 +141,9 @@ void UGoToBaseStateProcessor::ExecuteServer(FMassEntityManager& EntityManager, F
             if (!WorkerStats.BaseAvailable)
             {
                 AIState.SwitchingState = true;
+                // Allies: no base to return to - stop here. Idle does not touch a worker's movement, so a dozer
+                // whose construction site was destroyed kept driving to the empty site (measured 2026-12-08).
+                StopMovement(MoveTarget, World);
                 if (SignalSubsystem)
                 {
                     SignalSubsystem->SignalEntityDeferred(ChunkContext, UnitSignals::Idle, Entity);

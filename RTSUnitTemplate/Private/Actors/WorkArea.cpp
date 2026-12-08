@@ -27,6 +27,11 @@
 #include "NavAreas/NavArea_Obstacle.h"
 #include "NavigationSystem.h"
 #include "GAS/AttributeSetBase.h"
+// Allies: SpawnConstructionUnit (moved here from UUnitStateProcessor)
+#include "GameModes/RTSGameModeBase.h"
+#include "Characters/Unit/MassUnitBase.h"
+#include "AbilitySystemComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 
 
 namespace
@@ -212,7 +217,10 @@ void AWorkArea::TickAiOrphanCheck()
 
 	// Cheap claims first. Note that StartedBuilding is deliberately NOT one of them: an area whose
 	// builder died mid-build keeps StartedBuilding=true forever and is precisely what has to go.
-	if (ConstructionUnit || Building || bFinalBuildingSpawned || Workers.Num() > 0)
+	// Allies: a site spawned at placement that nobody has built on yet is no claim - otherwise an AI that
+	// places a building and never sends a worker leaves a 0 % site forever (bSpawnConstructionUnitOnPlacement).
+	const bool bUntouchedSite = IsUntouchedPlacementSite();
+	if ((ConstructionUnit && !bUntouchedSite) || Building || bFinalBuildingSpawned || Workers.Num() > 0)
 	{
 		AiOrphanElapsed = 0.f;
 		bAiOrphanWasClaimed = true;
@@ -221,7 +229,7 @@ void AWorkArea::TickAiOrphanCheck()
 
 	// StartedBuilding/bConstructionUnitSpawned survive the death of the builder, so they are proof that
 	// this area WAS claimed once - not proof that it still is. They only pick the timeout, never skip it.
-	if (StartedBuilding || bConstructionUnitSpawned)
+	if (StartedBuilding || (bConstructionUnitSpawned && !bUntouchedSite))
 	{
 		bAiOrphanWasClaimed = true;
 	}
@@ -277,6 +285,13 @@ void AWorkArea::TickAiOrphanCheck()
 	// zurueck. Sonst kostet jeder verworfene Bauauftrag dauerhaft einen Arbeiter.
 	RespawnConsumedWorker();
 
+	// Allies: an area does not remove its site on its own - take the untouched placement site with it.
+	if (bUntouchedSite && IsValid(ConstructionUnit))
+	{
+		ConstructionUnit->Destroy();
+		ConstructionUnit = nullptr;
+	}
+
 	GetWorld()->GetTimerManager().ClearTimer(AiOrphanTimerHandle);
 	Destroy();
 }
@@ -287,7 +302,9 @@ void AWorkArea::AbandonIfUnclaimed()
 
 	// Claimed in any way? Then leave it alone: a worker started, the ConstructionUnit spawned, or the
 	// finished building already exists.
-	if (StartedBuilding || bConstructionUnitSpawned || ConstructionUnit || Building || Workers.Num() > 0)
+	// Allies: an untouched placement site (bSpawnConstructionUnitOnPlacement) is no claim, as in TickAiOrphanCheck.
+	const bool bUntouchedSite = IsUntouchedPlacementSite();
+	if (StartedBuilding || ((bConstructionUnitSpawned || ConstructionUnit) && !bUntouchedSite) || Building || Workers.Num() > 0)
 	{
 		return;
 	}
@@ -327,6 +344,13 @@ void AWorkArea::AbandonIfUnclaimed()
 	// Der Arbeiter wurde fuer diese Flaeche verbraucht - bricht der Bau ab, bekommt das Team ihn
 	// zurueck. Sonst kostet jeder verworfene Bauauftrag dauerhaft einen Arbeiter.
 	RespawnConsumedWorker();
+
+	// Allies: take the untouched placement site with it (see TickAiOrphanCheck).
+	if (bUntouchedSite && IsValid(ConstructionUnit))
+	{
+		ConstructionUnit->Destroy();
+		ConstructionUnit = nullptr;
+	}
 
 	Destroy();
 }
@@ -2389,4 +2413,264 @@ void AWorkArea::RemoveSiteObstacleLocal()
 			NavSys->AddDirtyArea(Dirty, ENavigationDirtyFlag::All);
 		}
 	}
+}
+
+// Allies: an area whose site was spawned at placement and that no worker has built on yet. StartedBuilding
+// drops back to false whenever the worker stops, CurrentBuildTime does not - so it is the honest marker.
+bool AWorkArea::IsUntouchedPlacementSite() const
+{
+	return bConstructionUnitSpawnedOnPlacement && !StartedBuilding && CurrentBuildTime <= KINDA_SMALL_NUMBER;
+}
+
+// Allies: moved verbatim from UUnitStateProcessor::HandleWorkerOrBuildingCastProgress (the 5-10 % spawn),
+// so the placement path (bSpawnConstructionUnitOnPlacement) and the template path share one copy.
+// Changes: UnitBase->BuildArea -> this; the builder is optional (TeamId / CastTime fall back to the area).
+AUnitBase* AWorkArea::SpawnConstructionUnit(AUnitBase* Builder, float Progress)
+{
+	UWorld* World = GetWorld();
+	if (!World || !HasAuthority() || !ConstructionUnitClass || ConstructionUnit) return nullptr;
+
+	const FVector BaseLoc = GetActorLocation();
+	// Allies: a turned ghost (Zero Hour style placement) turns its site the same way. Yaw only; an
+	// unturned area keeps the template's zero rotation and every size below is measured as before.
+	const float SiteYaw = GetActorRotation().Yaw;
+	const bool bTurnedSite = !FMath::IsNearlyZero(SiteYaw, 0.01f);
+	const FTransform SpawnTM(FRotator(0.f, bTurnedSite ? SiteYaw : 0.f, 0.f), BaseLoc);
+	AUnitBase* NewConstruction = World->SpawnActorDeferred<AUnitBase>(ConstructionUnitClass, SpawnTM, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!NewConstruction) return nullptr;
+
+	NewConstruction->SetCharacterVisibility(false);
+	// Ground trace at the WorkArea ACTOR pivot — the same XY reference
+	// SpawnSingleUnit later uses for the finished building. (The channels still
+	// differ: this traces ECC_Visibility, the building trace is WorldStatic-only —
+	// left as-is to not change existing grounding behavior.) AreaBox still provides
+	// the footprint size for the fit scale below.
+	FHitResult Hit;
+	const FBox AreaBox = Mesh ? Mesh->Bounds.GetBox() : GetComponentsBoundingBox(true);
+	FVector AreaSize = AreaBox.GetSize();
+	// Allies: the world box of a turned area is wider than the area. Measure it in its own frame.
+	if (bTurnedSite && Mesh)
+	{
+		AreaSize = Mesh->CalcBounds(Mesh->GetRelativeTransform()).GetBox().GetSize()
+			* GetActorScale3D().GetAbs();
+	}
+	FVector Start = BaseLoc + FVector(0, 0, 10000.f);
+	FVector End   = BaseLoc - FVector(0, 0, 10000.f);
+	FCollisionQueryParams Params;
+	Params.AddIgnoredActor(this);
+	Params.AddIgnoredActor(NewConstruction);
+	const bool bHit = World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+	const float GroundZ = bHit ? Hit.Location.Z : BaseLoc.Z;
+
+	// Assign critical properties BEFORE finishing spawn so they're valid during BeginPlay/replication
+	NewConstruction->FlyHeight = BaseLoc.Z - GroundZ;
+	NewConstruction->TeamId = Builder ? Builder->TeamId : TeamId;
+
+	// Ensure every runtime-spawned construction unit gets a unique UnitIndex on the server.
+	// Without this, registry/linking can become unstable under lag.
+	if (ARTSGameModeBase* GM = World->GetAuthGameMode<ARTSGameModeBase>())
+	{
+		if (NewConstruction->UnitIndex <= 0)
+		{
+			GM->AddUnitIndexAndAssignToAllUnitsArrayWithIndex(NewConstruction, INDEX_NONE, FUnitSpawnParameter());
+		}
+		else
+		{
+			if (!GM->AllUnits.Contains(NewConstruction))
+			{
+				GM->AllUnits.Add(NewConstruction);
+			}
+		}
+	}
+
+	// Assign the BuildingClass DefaultAttributeEffect to the ConstructionUnit so it gets the same attributes
+	if (BuildingClass)
+	{
+		if (ABuildingBase* BuildingCDO = BuildingClass->GetDefaultObject<ABuildingBase>())
+		{
+			NewConstruction->DefaultAttributeEffect = BuildingCDO->DefaultAttributeEffect;
+			// The building's talent effects too: the team's attribute tree hands the site a point right
+			// after spawn - with the site's own (soldier) Stamina effect its MaxHealth ended at 510
+			// while the finished building had 600 (12.11.2026).
+			NewConstruction->StaminaInvestmentEffect = BuildingCDO->StaminaInvestmentEffect;
+			NewConstruction->AttackPowerInvestmentEffect = BuildingCDO->AttackPowerInvestmentEffect;
+			NewConstruction->WillpowerInvestmentEffect = BuildingCDO->WillpowerInvestmentEffect;
+			NewConstruction->HasteInvestmentEffect = BuildingCDO->HasteInvestmentEffect;
+			NewConstruction->ArmorInvestmentEffect = BuildingCDO->ArmorInvestmentEffect;
+			NewConstruction->MagicResistanceInvestmentEffect = BuildingCDO->MagicResistanceInvestmentEffect;
+		}
+	}
+	// Assign pointers if it is a AConstructionUnit
+	if (AConstructionUnit* CU = Cast<AConstructionUnit>(NewConstruction))
+	{
+		CU->Worker = Builder;
+		CU->WorkArea = this;
+		CU->CastTime = Builder ? Builder->CastTime : BuildTime;
+
+		// Seed the HUD-indicator footprint from the finished building BEFORE
+		// FinishSpawning, so the values ride in the initial spawn bunch to clients.
+		CU->SeedIndicatorFootprint(this);
+		CU->ApplyBuildingFootprintScale(this);
+
+		if (IsExtensionArea)
+		{
+			CU->UnitState = UnitData::Casting;
+			CU->UnitStatePlaceholder = UnitData::Idle;
+			CU->StoredUnitState = UnitData::Casting;
+			CU->SwitchEntityTagByState(UnitData::Casting, UnitData::Idle);
+		}
+		else
+		{
+			CU->UnitState = UnitData::Idle;
+			CU->UnitStatePlaceholder = UnitData::Idle;
+			CU->StoredUnitState = UnitData::Idle;
+			CU->SwitchEntityTagByState(UnitData::Idle, UnitData::Idle);
+		}
+
+		if (CU->SetOffsetsDueToWorkAreaBounds && Mesh)
+		{
+			const FBoxSphereBounds MeshBounds = Mesh->CalcBounds(Mesh->GetRelativeTransform());
+			CU->DefaultOscOffsetA.Z = MeshBounds.Origin.Z - MeshBounds.BoxExtent.Z;
+			CU->DefaultOscOffsetB.Z = MeshBounds.Origin.Z + MeshBounds.BoxExtent.Z;
+		}
+	}
+	// Step 1: Compute the target scale BEFORE FinishSpawning
+	// so that when RegisterVisualsToMass captures BaseOffset, it gets the correct scale
+	{
+		NewConstruction->GetRootComponent()->UpdateComponentToWorld(); // ensure bounds are valid pre-spawn
+		FBox PreBox = NewConstruction->GetComponentsBoundingBox(true);
+		FVector UnitSize = PreBox.GetSize();
+		// Allies: same for the turned site itself - its own frame, not the world box.
+		if (bTurnedSite)
+		{
+			UnitSize = NewConstruction->CalculateComponentsBoundingBoxInLocalSpace(true).GetSize()
+				* NewConstruction->GetActorScale3D().GetAbs();
+		}
+		bool bIsDrone = false;
+		if (const AConstructionUnit* CU_DroneCheck = Cast<AConstructionUnit>(NewConstruction))
+		{
+			bIsDrone = CU_DroneCheck->DroneBehavior;
+		}
+
+		if (!bIsDrone && !UnitSize.IsNearlyZero(1e-3f) && AreaSize.X > KINDA_SMALL_NUMBER && AreaSize.Y > KINDA_SMALL_NUMBER)
+		{
+			const float Margin = 0.98f;
+			const float ScaleX = (AreaSize.X * Margin) / UnitSize.X;
+			const float ScaleY = (AreaSize.Y * Margin) / UnitSize.Y;
+			const float ScaleZ = (AreaSize.Z * Margin) / UnitSize.Z;
+			const float Uniform = FMath::Max(FMath::Min(ScaleX, ScaleY), 0.1f);
+			FVector NewScale = NewConstruction->GetActorScale3D();
+			NewScale.X = Uniform;
+			NewScale.Y = Uniform;
+			NewScale.Z = Uniform;
+			if (const AConstructionUnit* CU_ScaleCheck = Cast<AConstructionUnit>(NewConstruction))
+			{
+				if (CU_ScaleCheck->ScaleZ)
+				{
+					NewScale.Z = ScaleZ;
+				}
+			}
+			// Grenzen der Baustelle (MinConstructionScale/MaxConstructionScale), wie im BuildStateProcessor.
+			FVector BauScale = NewScale * 2.f * ScaleConstructionUnit;
+			if (const AConstructionUnit* GrenzCU = Cast<AConstructionUnit>(NewConstruction))
+			{
+				BauScale = GrenzCU->ClampConstructionScale(BauScale);
+			}
+			NewConstruction->SetActorScale3D(BauScale);
+
+			// Blockierende Kapsel getrennt von der Optik verkleinern (siehe ConstructionUnitCollisionScale):
+			// die Kollision waechst nur zu diesem ANTEIL mit der Skalierung, sonst kommt der Arbeiter nie
+			// nah genug an die Baustelle heran.
+			if (UCapsuleComponent* CUKapsel = NewConstruction->GetCapsuleComponent())
+			{
+				const float Anteil = FMath::Clamp(ConstructionUnitCollisionScale, 0.f, 1.f);
+				const float Skalierung = FMath::Max(0.01f, NewConstruction->GetActorScale3D().X);
+				const float Grundradius = CUKapsel->GetUnscaledCapsuleRadius();
+				const float Grundhoehe = CUKapsel->GetUnscaledCapsuleHalfHeight();
+				const float ZielWeltRadius = Grundradius * (1.f + (Skalierung - 1.f) * Anteil);
+				const float ZielWeltHoehe = Grundhoehe * (1.f + (Skalierung - 1.f) * Anteil);
+				CUKapsel->SetCapsuleRadius(ZielWeltRadius / Skalierung, false);
+				CUKapsel->SetCapsuleHalfHeight(ZielWeltHoehe / Skalierung, false);
+			}
+		}
+		else if (bIsDrone && AreaSize.X > KINDA_SMALL_NUMBER && AreaSize.Y > KINDA_SMALL_NUMBER)
+		{
+			// Drones intentionally keep ActorScale = 1: the Mass drone simulation (orbit radius,
+			// spawn/cruise heights, offsets) is authored in unscaled actor-local space, so scaling
+			// the actor would inflate the entire flight path by ActorScale. Instead size ONLY the
+			// CapsuleComponent so the clickable/collision volume matches the WorkArea, leaving the
+			// drone mesh, projection, and flight untouched. Living flying units derive their Z from
+			// FlyHeight (NOT the capsule half-height — see UActorTransformSyncProcessor::
+			// HandleGroundAndHeight), so growing the capsule does not lift the orbiting drone.
+			if (UCapsuleComponent* Capsule = NewConstruction->GetCapsuleComponent())
+			{
+				const float CapMargin = 0.98f;
+				const float NewRadius = FMath::Max(AreaSize.X, AreaSize.Y) * 0.5f * CapMargin;
+				// SetCapsuleSize requires HalfHeight >= Radius; clamp up so a flat WorkArea stays valid.
+				const float NewHalfHeight = FMath::Max(AreaSize.Z * 0.5f, NewRadius);
+				Capsule->SetCapsuleSize(NewRadius, NewHalfHeight, true);
+			}
+		}
+	}
+
+	// Step 2: Finish spawning — BeginPlay/RegisterVisualsToMass will now see the correct scale
+	NewConstruction->FinishSpawning(SpawnTM);
+	if (NewConstruction->AbilitySystemComponent)
+	{
+		NewConstruction->AbilitySystemComponent->InitAbilityActorInfo(NewConstruction, NewConstruction);
+		NewConstruction->InitializeAttributes();
+	}
+
+	// Step 3: Position/center and ground-align (scale is already applied).
+	// Anchor the VISUAL bounds on the WorkArea actor pivot — the finished building
+	// spawns at exactly that pivot (SpawnSingleUnit), so site and building share one
+	// reference point.
+	AConstructionUnit::AlignConstructionToArea(NewConstruction, BaseLoc, GroundZ);
+
+	// Step 4: Safety net — re-sync VisualISM BaseOffset after final transform
+	if (AMassUnitBase* MassUnit = Cast<AMassUnitBase>(NewConstruction))
+	{
+		if (FMassUnitVisualFragment* VF = MassUnit->GetMutableVisualFragment())
+		{
+			for (FMassUnitVisualInstance& Inst : VF->VisualInstances)
+			{
+				if (Inst.TemplateISM.IsValid())
+				{
+					Inst.BaseOffset = Inst.TemplateISM->GetRelativeTransform();
+					Inst.CurrentRelativeTransform = Inst.BaseOffset;
+				}
+			}
+		}
+	}
+	// store pointer on area
+	ConstructionUnit = NewConstruction;
+	bConstructionUnitSpawned = true;
+
+	// start construction animations (rotate + oscillate) for remaining build time (95%)
+	if (AConstructionUnit* CU_Anim = Cast<AConstructionUnit>(NewConstruction))
+	{
+		if (!CU_Anim->DroneBehavior)
+		{
+			const float AnimDuration = BuildTime * 0.95f; // BuildTime minus 5%
+			CU_Anim->MulticastStartRotateVisual(CU_Anim->DefaultRotateAxis, CU_Anim->DefaultRotateDegreesPerSecond, AnimDuration);
+			CU_Anim->MulticastStartOscillateVisual(CU_Anim->DefaultOscOffsetA, CU_Anim->DefaultOscOffsetB, CU_Anim->DefaultOscillationCyclesPerSecond, AnimDuration);
+			// Start multiplicative pulsating scale around base (configured on construction unit)
+			if (CU_Anim->bPulsateScaleDuringBuild)
+			{
+				CU_Anim->MulticastPulsateScale(CU_Anim->PulsateMinMultiplier, CU_Anim->PulsateMaxMultiplier, CU_Anim->PulsateTimeMinToMax, true);
+			}
+		}
+	}
+	// set initial health (>=5%)
+	if (NewConstruction->Attributes)
+	{
+		// Not SetHealth: the Mass binding runs InitializeAttributes once more AFTER this spawn and put
+		// the site back to the building's FULL health (12.11.2026). The fraction survives that reset.
+		NewConstruction->ApplySpawnHealthFraction(FMath::Max(Progress, 0.05f), FMath::Max(Progress, 0.05f));
+		NewConstruction->OpenHealthWidget = true;
+		NewConstruction->bShowLevelOnly = false;
+		NewConstruction->UpdateWidget();
+		LastAppliedBuildProgress = FMath::Max(Progress, 0.05f);
+	}
+	return NewConstruction;
 }

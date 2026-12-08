@@ -379,6 +379,27 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Construction)
 	bool bConstructionUnitSpawned = false;
 
+	/**
+	 * Allies: spawn the construction site the moment the area is placed (Zero Hour style), at 0 %,
+	 * instead of when the worker reaches 5-10 %. The site is clickable at once, outlives its worker
+	 * and any worker resumes it. Off = template behaviour. Not used for extension areas.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Construction)
+	bool bSpawnConstructionUnitOnPlacement = false;
+
+	/**
+	 * Allies: spawns this area's construction site (server only) and stores it in ConstructionUnit.
+	 * Moved here from UUnitStateProcessor::HandleWorkerOrBuildingCastProgress so the placement path
+	 * runs the very same code. Builder may be null (a site placed before any worker claimed it).
+	 */
+	AUnitBase* SpawnConstructionUnit(AUnitBase* Builder, float Progress);
+
+	/** Allies: the site was spawned at placement and nobody has built on it yet (AI orphan cleanup). */
+	bool IsUntouchedPlacementSite() const;
+
+	/** Allies: set when SpawnConstructionUnit ran from the placement path. */
+	bool bConstructionUnitSpawnedOnPlacement = false;
+
 	UPROPERTY(Replicated, EditAnywhere, BlueprintReadWrite, Category = RTSUnitTemplate)
 	bool PlannedBuilding = false;
 
