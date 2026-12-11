@@ -4390,8 +4390,12 @@ void UUnitStateProcessor::HandleWorkerOrBuildingCastProgress(FMassEntityManager&
 	// increase this worker's build timer additively by 0.5x per second using stored DeltaTime.
 	if (UnitBase->BuildArea && !UnitBase->BuildArea->IsExtensionArea)
 	{
+		// Allies: only workers that are actually building count for the speed bonus. Workers are added to
+		// the list when ordered (reserve early), so a dozer still driving to the site sped it up already.
+		int32 BuildingWorkers = 0;
+		for (AWorkingUnitBase* W : UnitBase->BuildArea->Workers) { if (IsValid(W) && W->GetUnitState() == UnitData::Build) ++BuildingWorkers; }
 		const int32 MaxAllowed = UnitBase->BuildArea->MaxWorkerCount > 0 ? UnitBase->BuildArea->MaxWorkerCount : UnitBase->BuildArea->Workers.Num();
-		const int32 EffectiveWorkers = FMath::Min(UnitBase->BuildArea->Workers.Num(), MaxAllowed);
+		const int32 EffectiveWorkers = FMath::Min(BuildingWorkers, MaxAllowed);
 		if (EffectiveWorkers > 1)
 		{
 			StateFrag->StateTimer += 0.5f * StateFrag->DeltaTime*(EffectiveWorkers-1.f);
