@@ -438,9 +438,10 @@ void ACameraBase::ZoomIn(float ZoomMultiplier, bool Decelerate) {
 
 	
 	
-	if(SpringArm && SpringArm->TargetArmLength > 100.f)
-		SpringArm->TargetArmLength += zoomAmount;
-	
+	// Allies: the floor was a hard-coded 100; now MinZoomInArmLength, and Max keeps a large step from passing it.
+	if(SpringArm && SpringArm->TargetArmLength > MinZoomInArmLength)
+		SpringArm->TargetArmLength = FMath::Max(SpringArm->TargetArmLength + zoomAmount, MinZoomInArmLength);
+
 }
 
 

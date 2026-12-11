@@ -325,6 +325,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RTSUnitTemplate)
 		float MaxZoomOutArmLength = 2500.f;
 
+	// Allies: closest spring-arm length the wheel and zoom-in keys can reach (Zero Hour style: the
+	// player can't zoom into roofs). 100 = the template's old hard-coded floor, so default behavior is unchanged.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RTSUnitTemplate)
+		float MinZoomInArmLength = 100.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RTSUnitTemplate)
 		float FastZoomSpeed = 250.f;
 
