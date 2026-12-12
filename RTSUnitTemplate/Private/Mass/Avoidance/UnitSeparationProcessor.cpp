@@ -28,6 +28,13 @@ static TAutoConsoleVariable<int32> CVarRTS_SeparationDiag(
 	TEXT("1 = log one [SepDiag] line per separation pass: units, pushed, nudges wanted / applied / blocked by the navmesh."),
 	ECVF_Default);
 
+// Allies: two heavy units (bResistPush) - the one standing still holds its ground, only the moving one makes way.
+// Upstream (2026-12-11) lets both make way, so a dozer driving into a parked Sherman shoved the tank sideways.
+static TAutoConsoleVariable<int32> CVarRTS_SeparationHeavyStandingHolds(
+	TEXT("rts.Separation.HeavyStandingHolds"), 1,
+	TEXT("Allies: 1 = between two bResistPush units the standing one holds and only the moving one makes way (both standing or both moving: both make way). 0 = upstream rule, both always make way."),
+	ECVF_Default);
+
 namespace
 {
 	struct FClumpUnitInfo
@@ -51,6 +58,8 @@ namespace
 		bool bIsFollowing = false;
 		/** FMassAgentCharacteristicsFragment::bResistPush: pushes the others, is never pushed itself. */
 		bool bResistPush = false;
+		/** Allies: stands still (idle, attacking/pausing in place, building, repairing, extracting) - see rts.Separation.HeavyStandingHolds. */
+		bool bIsStanding = false;
 	};
 
 	static FVector Horizontal(const FVector& V)
@@ -432,7 +441,19 @@ void UUnitSeparationProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 			Info.Target = Targets[i].TargetEntity;
 			Info.bIsFlying = Characs[i].bIsFlying;
 			Info.bResistPush = Characs[i].bResistPush;
-			
+			// Allies: only needed for heavy units (the rule below compares two of them).
+			if (Info.bResistPush)
+			{
+				const bool bAttackInPlace = !CombatStats[i].bCanMoveWhileAttacking
+					&& (DoesEntityHaveTag(EntityManager, Info.Entity, FMassStateAttackTag::StaticStruct())
+						|| DoesEntityHaveTag(EntityManager, Info.Entity, FMassStatePauseTag::StaticStruct()));
+				Info.bIsStanding = bAttackInPlace
+					|| DoesEntityHaveTag(EntityManager, Info.Entity, FMassStateIdleTag::StaticStruct())
+					|| DoesEntityHaveTag(EntityManager, Info.Entity, FMassStateBuildTag::StaticStruct())
+					|| DoesEntityHaveTag(EntityManager, Info.Entity, FMassStateRepairTag::StaticStruct())
+					|| DoesEntityHaveTag(EntityManager, Info.Entity, FMassStateResourceExtractionTag::StaticStruct());
+			}
+
 			Info.bUseWorkerStrength = DoesEntityHaveTag(EntityManager, Info.Entity, FMassStateResourceExtractionTag::StaticStruct());
 
 			// NEU: Prüfe, ob die Einheit an der Wand steht
@@ -576,8 +597,15 @@ void UUnitSeparationProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 				// A heavy unit (bResistPush) stands its ground; the other one makes way alone.
 				// bResistPush only counts against LIGHTER units: two heavy units (two SalvoDroids) both make way,
 				// otherwise neither moved and they stayed inside each other for good (reported 02.12.2026).
-				const bool bAYields = !A.bResistPush || B.bResistPush;
-				const bool bBYields = !B.bResistPush || A.bResistPush;
+				bool bAYields = !A.bResistPush || B.bResistPush;
+				bool bBYields = !B.bResistPush || A.bResistPush;
+				// Allies: two heavy units, one standing and one moving - the standing one holds (rts.Separation.HeavyStandingHolds).
+				if (A.bResistPush && B.bResistPush && A.bIsStanding != B.bIsStanding
+					&& CVarRTS_SeparationHeavyStandingHolds.GetValueOnAnyThread() != 0)
+				{
+					bAYields = !A.bIsStanding;
+					bBYields = !B.bIsStanding;
+				}
 				if (!A.bIsBracingAgainstWall && bAYields)
 				{
 					AccumPush.FindOrAdd(A.Entity) += PushA;
