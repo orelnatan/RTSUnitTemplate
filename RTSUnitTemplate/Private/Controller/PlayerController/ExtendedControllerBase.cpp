@@ -8180,6 +8180,9 @@ bool AExtendedControllerBase::DropWorkAreaForUnit(AUnitBase* UnitBase, bool bWor
 		// the order is cancelled the template way.
 		if (!bIsExtensionArea && IsGhostPlacementBlocked(DraggedWorkArea, UnitBase, /*bServerCheck=*/true))
 		{
+			// Allies: the only drop refusal that used to leave no trace in the log.
+			UE_LOG(LogTemp, Warning, TEXT("DropWorkAreaForUnit: Aborted by the placement rules (blocker, ground or not in sight) - %s at (%.0f, %.0f)."),
+				*DraggedWorkArea->GetName(), DraggedWorkArea->GetActorLocation().X, DraggedWorkArea->GetActorLocation().Y);
 			if (InDropWorkAreaFailedSound)
 			{
 				Client_PlaySound2D(InDropWorkAreaFailedSound);

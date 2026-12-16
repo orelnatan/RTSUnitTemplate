@@ -2334,6 +2334,40 @@ bool AWorkArea::IsFootprintSeenByTeam(int32 InTeamId) const
 	// The fog texture is coarse; on the server a little extra sight keeps a green ghost from being refused.
 	const float SightLeniency = 100.f;
 
+	// Allies: reach a seer's sight exactly as far as the fog mask draws it, so the server is never stricter
+	// than the client's green/red ghost (which reads that mask, IsFootprintRevealedLocally). The mask rounds
+	// the radius to whole pixels and adds a 10 % soft edge (AFogActor::UpdateFogMaskWithCircles_Local); any
+	// lit pixel counts as revealed. The flat +100 cm stayed ~1 m short of that (2100 vs ~2200 cm at sight
+	// 2000, 78 cm pixels), so a clear ghost right at the fog edge was refused silently (2026-12-16).
+	// +1.5 px covers the rounding of the circle centre and of the sample point. No fog actor: the old +100.
+	const AFogActor* MaskFog = nullptr;
+	for (TActorIterator<AFogActor> It(World); It; ++It)
+	{
+		if (!MaskFog || It->TeamId == InTeamId)
+		{
+			MaskFog = *It;
+		}
+		if (It->TeamId == InTeamId)
+		{
+			break;
+		}
+	}
+	auto RevealReach = [MaskFog, SightLeniency](float Sight) -> float
+	{
+		if (MaskFog && MaskFog->FogTexSize > 0)
+		{
+			const float ExtentX = MaskFog->FogMaxBounds.X - MaskFog->FogMinBounds.X;
+			if (ExtentX > KINDA_SMALL_NUMBER)
+			{
+				const float PixelSize = ExtentX / MaskFog->FogTexSize;
+				const int32 HardRadius = FMath::Clamp(FMath::RoundToInt(Sight / ExtentX * MaskFog->FogTexSize), 0, MaskFog->FogTexSize - 1);
+				const int32 FalloffPixels = FMath::Max(1, HardRadius / 10);
+				return FMath::Max(Sight + SightLeniency, (HardRadius + FalloffPixels + 1.5f) * PixelSize);
+			}
+		}
+		return Sight + SightLeniency;
+	};
+
 	const UPlayerTeamSubsystem* Teams = World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UPlayerTeamSubsystem>() : nullptr;
 
 	struct FSeer { FVector2D Pos; float Radius; };
@@ -2351,7 +2385,7 @@ bool AWorkArea::IsFootprintSeenByTeam(int32 InTeamId) const
 			continue;
 		}
 		const FVector Loc = Unit->GetMassActorLocation();
-		const float Sight = Unit->MassActorBindingComponent->SightRadius + SightLeniency;
+		const float Sight = RevealReach(Unit->MassActorBindingComponent->SightRadius); // Allies: was SightRadius + SightLeniency
 		const FVector2D P(Loc.X, Loc.Y);
 		if (FVector2D::Distance(P, Foot.Center) < Sight + FootReach)
 		{
