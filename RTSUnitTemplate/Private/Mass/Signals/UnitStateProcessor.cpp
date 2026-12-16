@@ -2908,6 +2908,9 @@ void UUnitStateProcessor::HandleSpawnBuildingRequest(FName SignalName, TArray<FM
 									   // FinishedBuilding dort sichtbar gezeichnet ist (AWorkArea::Tick); die
 									   // Lebensdauer ist nur die Sicherheitsfrist fuer die Zerstoerung.
 									   UnitBase->BuildArea->FinishedBuilding = NewUnit;
+									   // Allies: run it now, in the same frame the site was destroyed, so the placeholder
+									   // bridge shows at once instead of after the area's next Tick (one empty frame).
+									   UnitBase->BuildArea->HideWhenFinishedBuildingVisible();
 									   if (UnitBase->BuildArea->DestroyAfterBuildDelay > 0.f)
 									   {
 										   UnitBase->BuildArea->SetLifeSpan(UnitBase->BuildArea->DestroyAfterBuildDelay);

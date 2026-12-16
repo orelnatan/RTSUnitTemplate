@@ -698,6 +698,18 @@ void AWorkArea::ApplyFogHidden(bool bHide)
 
 void AWorkArea::HideWhenFinishedBuildingVisible()
 {
+	// Allies: bridge the hand-off gap. At 100 % the template destroys the construction site (and with it our
+	// risen RiseMesh) at once, while the finished building only draws a few frames later (Mass init, fog).
+	// With bHideMeshOnBuildStart the area's own mesh is hidden too, so nothing stood there and the building
+	// blinked away. Show the placeholder once more, with its own asset materials (no ghost/MID look) - it is
+	// the same mesh at the same spot as the risen site. The code below hides it as soon as the building draws.
+	if (bMeshHiddenByBuildStart && Mesh)
+	{
+		bMeshHiddenByBuildStart = false;   // also stops Tick from hiding it again
+		Mesh->EmptyOverrideMaterials();
+		Mesh->SetVisibility(true, /*bPropagateToChildren=*/false);
+	}
+
 	// Sichtbar gezeichnet = der Placement-Prozessor hat eine Visual-Instanz des Gebaeudes einmal sichtbar
 	// gesetzt (bWasVisible). Bei Skeletal-Einheiten genuegt der sichtbare Aktor.
 	bool bGebaeudeSichtbar = false;
