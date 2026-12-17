@@ -571,6 +571,12 @@ void UUnitStateProcessor::SwitchState(FName SignalName, FMassEntityHandle& Entit
                          						CU->WorkArea->Destroy(false, true);
                          						CU->WorkArea = nullptr;
                          					}
+                         					if (ABuildingBase* Host = Cast<ABuildingBase>(CU->Worker))
+                         					{
+                         						// A dead extension site frees its host again (the Blueprint IsDead unlock reads
+                         						// the WorkArea/BuildArea pointers cleared right here).
+                         						Host->RefreshExtensionBuildAbility();
+                         					}
                          					// Allies: a site spawned at placement (bSpawnConstructionUnitOnPlacement) can die while its
                          					// worker already builds elsewhere - leave that worker's new job alone.
                          					if (CU->Worker && (!SiteArea || CU->Worker->BuildArea == SiteArea))
@@ -1579,7 +1585,7 @@ void UUnitStateProcessor::UnitMeeleAttack(FName SignalName, TArray<FMassEntityHa
                  }
              }
 
-             if (UnitBase && IsValid(HitActor) && !UnitBase->UseProjectile && EntityManager.IsEntityValid(TargetEntity))
+             if (UnitBase && IsValid(HitActor) && !UnitBase->UsesProjectileAgainstCurrentTarget() && EntityManager.IsEntityValid(TargetEntity))
              {
                 // 1. HANDLE MATH & LOGIC HERE (While pointers are valid)
                 TargetStatsFrag = EntityManager.GetFragmentDataPtr<FMassCombatStatsFragment>(TargetEntity);
@@ -1738,7 +1744,7 @@ void UUnitStateProcessor::UnitRangedAttack(FName SignalName, TArray<FMassEntityH
              AUnitBase* AttackerUnitBase = Cast<AUnitBase>(ActorFragPtr->GetMutable());
              FMassEntityHandle TargetEntity = TargetFrag->TargetEntity;
 
-             if (AttackerUnitBase && IsValid(AttackerUnitBase->UnitToChase) && AttackerUnitBase->UseProjectile && EntityManager.IsEntityValid(TargetEntity))
+             if (AttackerUnitBase && IsValid(AttackerUnitBase->UnitToChase) && AttackerUnitBase->UsesProjectileAgainstCurrentTarget() && EntityManager.IsEntityValid(TargetEntity))
              {
                 // 3. CHECK RANGE HERE (In Mass Thread)
                 // Checking range inside the Async task is risky and inefficient. Do it now.
@@ -2028,6 +2034,8 @@ void UUnitStateProcessor::HandleStartDead(FName SignalName, TArray<FMassEntityHa
                     {
                         if (ABuildingBase* BuildingBase = Cast<ABuildingBase>(UnitBase))
                         {
+                            // A dead extension frees its host's extension build ability (server, from the state).
+                            BuildingBase->NotifyOriginExtensionGone();
                             for (AEnergyWall* Wall : BuildingBase->EnergyWallArray)
                             {
                                 if (IsValid(Wall))
