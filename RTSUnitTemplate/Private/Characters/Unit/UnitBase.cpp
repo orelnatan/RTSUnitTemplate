@@ -3818,6 +3818,13 @@ int32 AUnitBase::GetAliveUnitsInDataSet()
 
 void AUnitBase::Multicast_RegisterBuildingAsObstacle_Implementation()
 {
+	// Allies: honour CanManipulateNavMesh on every path (the build-finish and landing calls skipped it).
+	// Our buildings cut their own hole from the walls (BP_BuildingBase), so they must not get the obstacle box.
+	if (const UMassActorBindingComponent* Binding = FindComponentByClass<UMassActorBindingComponent>())
+	{
+		if (!Binding->CanManipulateNavMesh) return;
+	}
+
 	if (IsValid(NavObstacleProxy))
 	{
 		return;
