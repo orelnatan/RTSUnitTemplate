@@ -1398,7 +1398,11 @@ void UUnitMovementProcessor::RequestPathfindingAsync(FMassEntityHandle Entity, F
         FVector ZielFuerSuche = EndLocation;
         {
             FNavLocation ZielProj;
-            if (NavSystem->ProjectPointToNavigation(EndLocation, ZielProj, FVector(200.f, 200.f, 500.f)))
+            // Allies: a building's centre can lie deep inside its own navmesh hole (our buildings cut real holes
+            // from their walls, several metres wide), so the 2 m search finds nothing and the whole path fails:
+            // chasers stood still forever. Retry once wider; the path then ends at the building's edge.
+            if (NavSystem->ProjectPointToNavigation(EndLocation, ZielProj, FVector(200.f, 200.f, 500.f))
+                || NavSystem->ProjectPointToNavigation(EndLocation, ZielProj, FVector(1000.f, 1000.f, 500.f)))
             {
                 ZielProjOk = 1;
                 ZielVersatz = FVector::Dist(EndLocation, ZielProj.Location);
