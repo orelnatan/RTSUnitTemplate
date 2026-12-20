@@ -6036,8 +6036,8 @@ void ACustomControllerBase::UpdateFogMaskWithCircles(const TArray<FMassEntityHan
             if (AI && StateFrag->Health <= 0.f && AI->StateTimer >= CharFrag->DespawnTime)
                 continue;
 
-                // 1) world‐loc
-                Positions.Add(FVector_NetQuantize(TF->GetTransform().GetLocation()));
+            // 1) world‐loc
+            Positions.Add(FVector_NetQuantize(TF->GetTransform().GetLocation()));
                 // 2) world‐space sight radius
                 WorldRadii.Add(StateFrag->SightRadius);
                 // 3) unit’s team
