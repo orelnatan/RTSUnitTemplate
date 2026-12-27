@@ -1,5 +1,6 @@
 // Copyright 2025 Silvan Teufel / Teufel-Engineering.com All Rights Reserved.
 #include "Widgets/MinimapWidget.h" // Change this path to match your file structure
+#include "Core/RTSLog.h"
 #include "Components/Image.h"
 #include "Kismet/GameplayStatics.h"
 #include "Actors/MinimapActor.h" // Change this path to match your file structure
@@ -44,14 +45,14 @@ void UMinimapWidget::InitializeForTeam(int32 TeamId)
     }
     if (MinimapActorRef && MinimapImage)
     {
-        // 1. Erstellen Sie eine dynamische Instanz des Materials, das dem Image zugewiesen ist.
+        // 1. Create a dynamic instance of the material assigned to the image.
         UTexture2D* TopoTexture = MinimapActorRef->GetTopographyTexture();
         UTexture2D* DataTexture = MinimapActorRef->GetDynamicDataTexture();
         UMaterialInstanceDynamic* MID = MinimapImage->GetDynamicMaterial();
 
         if (MID && TopoTexture && DataTexture)
         {
-            // 2. Setzen Sie den Textur-Parameter mit dem Namen "MinimapTexture" auf unsere Laufzeit-Textur.
+            // 2. Set the texture parameter named "MinimapTexture" to our runtime texture.
             MID->SetTextureParameterValue(TEXT("TopographyTexture"), TopoTexture);
             MID->SetTextureParameterValue(TEXT("MinimapTexture"), DataTexture);
             
@@ -112,11 +113,10 @@ void UMinimapWidget::InitializeForTeam(int32 TeamId)
     if (MinimapActorRef && MinimapImage)
     {
         MinimapImage->SetBrushFromTexture(MinimapActorRef->MinimapTexture);
-        UE_LOG(LogTemp, Log, TEXT("MinimapWidget successfully bound texture for Team ID: %d"), PlayerTeamId);
     }
     else
     {
-        UE_LOG(LogTemp, Error, TEXT("MinimapWidget failed to find MinimapActor for Team ID %d or MinimapImage is not bound!"), PlayerTeamId);
+        UE_LOG(LogRTSUI, Error, TEXT("MinimapWidget failed to find MinimapActor for Team ID %d or MinimapImage is not bound!"), PlayerTeamId);
     }
 }
 */
@@ -263,7 +263,7 @@ void UMinimapWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
         MinimapImage->SetRenderTransformAngle(CurrentMapAngle);
     }
 
-    // Angriffsalarm: Ton einmal je neuem Alarm, und solange einer laeuft jedes Bild neu zeichnen.
+    // Attack alarm: sound once per new alarm, and redraw every frame while one is running.
     if (const ACustomControllerBase* PC = Cast<ACustomControllerBase>(GetOwningPlayer()))
     {
         const TArray<FMinimapAttackAlert>& Alerts = PC->GetMinimapAttackAlerts();
@@ -302,8 +302,8 @@ int32 UMinimapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Allot
         return MaxLayer;
     }
 
-    // Im Raum des Bildes zeichnen: seine Paint-Geometrie traegt die Drehung (SetRenderTransformAngle) schon in
-    // sich, die Klammern sitzen damit dort, wo die Einheit auf der gedrehten Karte zu sehen ist.
+    // Draw in the space of the image: its paint geometry already carries the rotation (SetRenderTransformAngle),
+    // so the brackets sit where the unit is visible on the rotated map.
     const FGeometry& MapGeometry = MinimapImage->GetPaintSpaceGeometry();
     const FVector2D Size = MapGeometry.GetLocalSize();
     const FVector2D& Min = MinimapActorRef->MinimapMinBounds;
@@ -324,9 +324,9 @@ int32 UMinimapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Allot
         }
         const FVector2D Center((Alert.Location.X - Min.X) / (Max.X - Min.X) * Size.X, (Alert.Location.Y - Min.Y) / (Max.Y - Min.Y) * Size.Y);
 
-        // Zwei eckige Klammern [ ], die sich auf den Punkt zusammenziehen - immer wieder, solange der Alarm laeuft.
-        // Die Versaetze werden gegen die Kartendrehung gedreht: so stehen die Klammern auf dem Bildschirm
-        // immer links und rechts, wie auch immer die Kamera schaut.
+        // Two square brackets [ ] that contract towards the point - again and again while the alarm runs.
+        // The offsets are rotated against the map rotation: so the brackets are always left and right
+        // on screen, however the camera looks.
         const float Pulse = FMath::Fmod((float)Age, AttackAlertPulseTime) / AttackAlertPulseTime;
         const float Ease = 1.f - FMath::Square(1.f - Pulse);
         const float Half = FMath::Lerp(AttackAlertStartSize, AttackAlertEndSize, Ease) * FMath::Min(Size.X, Size.Y);
@@ -397,35 +397,35 @@ void UMinimapWidget::MoveCameraToMinimapLocation(const FVector2D& LocalMousePosi
     const FVector2D WidgetSize = MapSize;
     if (WidgetSize.X <= 0 || WidgetSize.Y <= 0) return;
 
-    // --- DYNAMISCHE ROTATIONS-LOGIK ---
+    // --- DYNAMIC ROTATION LOGIC ---
 
-    // 1. Den Mittelpunkt des Widgets berechnen.
+    // 1. Calculate the center of the widget.
     const FVector2D Center(WidgetSize.X * 0.5f, WidgetSize.Y * 0.5f);
 
-    // 2. Die Klick-Position relativ zum Mittelpunkt berechnen.
+    // 2. Calculate the click position relative to the center.
     const float dx = LocalMousePosition.X - Center.X;
     const float dy = LocalMousePosition.Y - Center.Y;
 
-    // 3. Die "Gegen-Rotation" berechnen, um den Klick zu korrigieren.
-    // Wir nehmen den negativen Winkel, den wir im Tick berechnet haben.
+    // 3. Calculate the "counter rotation" to correct the click.
+    // We take the negative angle we calculated in the tick.
     const float AngleRad = FMath::DegreesToRadians(-CurrentMapAngle);
     const float CosAngle = FMath::Cos(AngleRad);
     const float SinAngle = FMath::Sin(AngleRad);
 
-    // 4. Die volle 2D-Rotationsformel anwenden, um die korrigierte Position zu finden.
+    // 4. Apply the full 2D rotation formula to find the corrected position.
     const float RotatedX_relative = dx * CosAngle - dy * SinAngle;
     const float RotatedY_relative = dx * SinAngle + dy * CosAngle;
 
-    // 5. Die rotierten Koordinaten zurück in den lokalen Widget-Raum umrechnen.
+    // 5. Convert the rotated coordinates back into local widget space.
     const FVector2D CorrectedLocalPosition(RotatedX_relative + Center.X, RotatedY_relative + Center.Y);
     
-    // --- ENDE DER DYNAMISCHEN LOGIK ---
+    // --- END OF THE DYNAMIC LOGIC ---
 
-    // 6. Die finalen UVs berechnen (dieser Teil bleibt gleich).
+    // 6. Calculate the final UVs (this part stays the same).
     const float U = FMath::Clamp(CorrectedLocalPosition.X / WidgetSize.X, 0.f, 1.f);
     const float V = FMath::Clamp(CorrectedLocalPosition.Y / WidgetSize.Y, 0.f, 1.f);
 
-    // Der Rest der Funktion bleibt unverändert.
+    // The rest of the function stays unchanged.
     const FVector2D& Min = MinimapActorRef->MinimapMinBounds;
     const FVector2D& Max = MinimapActorRef->MinimapMaxBounds;
     const float WorldExtentX = Max.X - Min.X;
