@@ -18,6 +18,7 @@
 #include "Mass/MassActorBindingComponent.h"
 #include "Mass/MassUnitVisualFragments.h"
 #include "Controller/PlayerController/ControllerBase.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 
 AConstructionUnit::AConstructionUnit(const FObjectInitializer& ObjectInitializer)
@@ -153,6 +154,31 @@ namespace
 		const float S = FMath::Abs(FMath::Sin(Rad));
 		return FVector2D(C * Extents.X + S * Extents.Y, S * Extents.X + C * Extents.Y);
 	}
+
+	// Allies: half extents of the building's body mesh in the building's own frame - the size BP_BuildingBase
+	// (FitBoxToBuilding) gives the finished building's box at spawn, which the class template does not have yet.
+	// False = the Blueprint switch bFitBoxToBuilding is off or missing, or there is no mesh: use the template box.
+	bool GetFittedBuildingExtent(const UClass* BuildingClass, FVector& OutExtent)
+	{
+		const ABuildingBase* BuildingCDO = BuildingClass ? Cast<ABuildingBase>(BuildingClass->GetDefaultObject()) : nullptr;
+		if (!BuildingCDO || !BuildingCDO->ISMComponent)
+		{
+			return false;
+		}
+		// A Blueprint variable, so it is found by name.
+		const FBoolProperty* FitSwitch = FindFProperty<FBoolProperty>(BuildingClass, TEXT("bFitBoxToBuilding"));
+		if (!FitSwitch || !FitSwitch->GetPropertyValue_InContainer(BuildingCDO))
+		{
+			return false;
+		}
+		const UStaticMesh* BodyMesh = BuildingCDO->ISMComponent->GetStaticMesh();
+		if (!BodyMesh)
+		{
+			return false;
+		}
+		OutExtent = BodyMesh->GetBounds().TransformBy(BuildingCDO->ISMComponent->GetRelativeTransform()).BoxExtent;
+		return OutExtent.X > KINDA_SMALL_NUMBER && OutExtent.Y > KINDA_SMALL_NUMBER;
+	}
 }
 
 void AConstructionUnit::SeedIndicatorFootprint(const AWorkArea* InWorkArea)
@@ -175,6 +201,19 @@ void AConstructionUnit::SeedIndicatorFootprint(const AWorkArea* InWorkArea)
 
 	if (InWorkArea->BuildingClass)
 	{
+		// Allies: a building that fits its box to its mesh is measured here the same way, so the site's
+		// health bar has the finished building's length without a box size typed into every Blueprint.
+		FVector FittedExtent;
+		if (GetFittedBuildingExtent(InWorkArea->BuildingClass, FittedExtent))
+		{
+			const FVector2D LocalXY = RotatedAABBExtents2D(
+				FVector2D(FittedExtent.X, FittedExtent.Y),
+				InWorkArea->ServerMeshRotationBuilding.Yaw - OwnYaw);
+			bIndicatorFootprintUseBox = true;
+			IndicatorFootprintBoxExtent = FVector(LocalXY.X, LocalXY.Y, FittedExtent.Z);
+			return;
+		}
+
 		// Same box the finished building's Mass binding captures for the HUD
 		// (InitializeMassEntityStatsFromOwner uses GetUnscaledBoxExtent on the tagged box),
 		// rotated by the building-vs-site yaw delta so the drawn world rect matches.
