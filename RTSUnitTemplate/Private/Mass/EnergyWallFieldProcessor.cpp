@@ -1,6 +1,7 @@
 // Copyright 2025 Silvan Teufel / Teufel-Engineering.com All Rights Reserved.
 
 #include "Mass/EnergyWallFieldProcessor.h"
+#include "Mass/Rail/RailTrainProcessor.h"
 
 #include "MassExecutionContext.h"
 #include "MassCommonFragments.h"
@@ -76,6 +77,8 @@ void UEnergyWallFieldProcessor::ConfigureQueries(const TSharedRef<FMassEntityMan
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassSteeringFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassCombatStatsFragment>(EMassFragmentAccess::ReadOnly);
+	// Train cars drive through walls on their rail (URailTrainProcessor places them).
+	EntityQuery.AddTagRequirement<FMassRailCarTag>(EMassFragmentPresence::None);
 	EntityQuery.AddRequirement<FMassAgentCharacteristicsFragment>(EMassFragmentAccess::ReadOnly);
 	// ReadWrite, not ReadOnly: a read-only view yields const AActor*, and the
 	// ability effect needs the actor non-const.
