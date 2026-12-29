@@ -659,6 +659,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Mass|Visual")
 	bool GetMassVisualInstance(UInstancedStaticMeshComponent* TemplateISM, UInstancedStaticMeshComponent*& OutComponent, int32& OutInstanceIndex) const;
 
+	/** Allies: gives one drawn part of this living unit another mesh, without a jump: position, visibility, shadow, team
+	 *  colour, custom data and running movements stay. Materials: one per slot, empty = the mesh's own materials.
+	 *  Returns true when the part shows the mesh now (also if it already did); false while the part is not drawn yet or the
+	 *  unit is dead - nothing is changed then. Local only: call it on every machine that should show it. */
+	UFUNCTION(BlueprintCallable, Category = "Mass|Visual", meta = (AutoCreateRefTerm = "Materials"))
+	bool SwapPartMesh(UInstancedStaticMeshComponent* Part, UStaticMesh* NewMesh, const TArray<UMaterialInterface*>& Materials);
+
 	UFUNCTION(BlueprintCallable, NetMulticast, Reliable, Category = RTSUnitTemplate)
 	void MulticastTransformSync(const FVector& Location);
 

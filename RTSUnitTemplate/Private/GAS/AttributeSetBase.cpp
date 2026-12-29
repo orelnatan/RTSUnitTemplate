@@ -201,6 +201,13 @@ void UAttributeSetBase::OnRep_EffectShield(const FGameplayAttributeData& OldEffe
 void UAttributeSetBase::OnRep_Health(const FGameplayAttributeData& OldHealth)
 {
 	GAMEPLAYATTRIBUTE_REPNOTIFY(UAttributeSetBase, Health, OldHealth);
+
+	// Allies: replication does not pass through SetAttributeHealth, so clients never reported a crossing. Opt-in per unit.
+	const AUnitBase* UnitBase = Cast<AUnitBase>(GetOwningActor());
+	if (UnitBase && UnitBase->bReportHealthLimitsOnClients)
+	{
+		FireHealthThresholdEvents(OldHealth.GetCurrentValue(), GetHealth());
+	}
 }
 
 void UAttributeSetBase::OnRep_MaxHealth(const FGameplayAttributeData& OldMaxHealth)
@@ -307,12 +314,16 @@ void UAttributeSetBase::FireHealthThresholdEvents(float OldHealth, float NewHeal
 		UnitBase->OnHealthThresholdCrossed(bIncrease, bLow, bHigh, NewHealth);
 	};
 
+	// Allies: limits from the unit (defaults 0.50 / 0.25 as before) instead of fixed numbers.
+	const float High = UnitBase->HighHealthLimit;
+	const float Low = UnitBase->LowHealthLimit;
+
 	// Abwaerts
-	if (OldPct >= 0.50f && NewPct < 0.50f) { Fire(false, false, true); }
-	if (OldPct >= 0.25f && NewPct < 0.25f) { Fire(false, true,  false); }
+	if (OldPct >= High && NewPct < High) { Fire(false, false, true); }
+	if (OldPct >= Low && NewPct < Low) { Fire(false, true,  false); }
 	// Aufwaerts
-	if (OldPct <= 0.25f && NewPct > 0.25f) { Fire(true,  true,  false); }
-	if (OldPct <= 0.50f && NewPct > 0.50f) { Fire(true,  false, true); }
+	if (OldPct <= Low && NewPct > Low) { Fire(true,  true,  false); }
+	if (OldPct <= High && NewPct > High) { Fire(true,  false, true); }
 }
 
 void UAttributeSetBase::OnRep_Shield(const FGameplayAttributeData& OldShield)

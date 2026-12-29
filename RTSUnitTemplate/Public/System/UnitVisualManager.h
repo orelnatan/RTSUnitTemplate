@@ -80,6 +80,12 @@ public:
 	// that template moves into the pool of the new material (the old slot is freed). No-op without a live instance.
 	void RefreshUnitVisualMaterial(FMassEntityHandle Entity, UInstancedStaticMeshComponent* TemplateISM, AMassUnitBase* Unit);
 
+	// Allies: after the template's mesh / material changed on a LIVING unit: moves the instance of that template into the
+	// matching pool and keeps everything the player sees - transform, visibility, shadow, custom data and running tweens -
+	// so the part does not jump or blink. Returns true when the part now shows the template's mesh (also if it already
+	// did), false without a live instance or on a dead unit. Local only: call it on every machine.
+	bool SwapUnitVisualKeepState(FMassEntityHandle Entity, UInstancedStaticMeshComponent* TemplateISM, AMassUnitBase* Unit);
+
 	void RemoveUnitVisual(FMassEntityHandle Entity);
 
 	void SetUnitVisualVisible(FMassEntityHandle Entity, bool bVisible);

@@ -316,6 +316,52 @@ bool AMassUnitBase::GetMassVisualInstance(UInstancedStaticMeshComponent* Templat
 	return false;
 }
 
+// Allies: see the header. The part component only describes the look; the visual manager draws it.
+bool AMassUnitBase::SwapPartMesh(UInstancedStaticMeshComponent* Part, UStaticMesh* NewMesh, const TArray<UMaterialInterface*>& Materials)
+{
+	UUnitVisualManager* VisualManager = GetWorld() ? GetWorld()->GetSubsystem<UUnitVisualManager>() : nullptr;
+	UInstancedStaticMeshComponent* DrawnISM = nullptr;
+	int32 DrawnIndex = INDEX_NONE;
+	if (!Part || !NewMesh || !VisualManager || !MassActorBindingComponent || !GetMassVisualInstance(Part, DrawnISM, DrawnIndex))
+	{
+		return false;
+	}
+
+	// Remembered, so a refused swap leaves the part exactly as it was.
+	UStaticMesh* PreviousMesh = Part->GetStaticMesh();
+	const TArray<TObjectPtr<UMaterialInterface>> PreviousOverrides = Part->OverrideMaterials;
+
+	Part->SetStaticMesh(NewMesh);
+	if (Part->GetStaticMesh() != NewMesh)
+	{
+		return false; // static mobility: the engine refuses the change and logs it
+	}
+	Part->EmptyOverrideMaterials();
+	for (int32 MaterialSlot = 0; MaterialSlot < Materials.Num(); ++MaterialSlot)
+	{
+		if (Materials[MaterialSlot])
+		{
+			Part->SetMaterial(MaterialSlot, Materials[MaterialSlot]);
+		}
+	}
+
+	if (VisualManager->SwapUnitVisualKeepState(MassActorBindingComponent->GetMassEntityHandle(), Part, this))
+	{
+		return true;
+	}
+
+	Part->SetStaticMesh(PreviousMesh);
+	Part->EmptyOverrideMaterials();
+	for (int32 MaterialSlot = 0; MaterialSlot < PreviousOverrides.Num(); ++MaterialSlot)
+	{
+		if (PreviousOverrides[MaterialSlot])
+		{
+			Part->SetMaterial(MaterialSlot, PreviousOverrides[MaterialSlot]);
+		}
+	}
+	return false;
+}
+
 FMassUnitVisualFragment* AMassUnitBase::GetMutableVisualFragment()
 {
 	FMassEntityManager* EntityManager = nullptr;

@@ -565,6 +565,92 @@ void UUnitVisualManager::RefreshUnitVisualMaterial(FMassEntityHandle Entity, UIn
 	}
 }
 
+// Allies: mesh / material swap on a living unit without a visible jump (see the header).
+bool UUnitVisualManager::SwapUnitVisualKeepState(FMassEntityHandle Entity, UInstancedStaticMeshComponent* TemplateISM, AMassUnitBase* Unit) {
+	UMassEntitySubsystem* EntitySubsystem = GetWorld() ? GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+	if (!TemplateISM || !TemplateISM->GetStaticMesh() || !Unit || !EntitySubsystem) return false;
+
+	FMassEntityManager& EntityManager = EntitySubsystem->GetMutableEntityManager();
+	if (!EntityManager.IsEntityActive(Entity)) return false;
+	// A dead unit belongs to the death flow (SwapUnitVisualToRuin, dissolve).
+	if (DoesEntityHaveTag(EntityManager, Entity, FMassStateDeadTag::StaticStruct())) return false;
+	FMassUnitVisualFragment* VisualFrag = EntityManager.GetFragmentDataPtr<FMassUnitVisualFragment>(Entity);
+	if (!VisualFrag) return false;
+
+	const int32 Slot = VisualFrag->VisualInstances.IndexOfByPredicate([TemplateISM](const FMassUnitVisualInstance& Instance)
+	{
+		return Instance.TemplateISM == TemplateISM;
+	});
+	if (Slot == INDEX_NONE) return false;
+
+	const FMassUnitVisualInstance Old = VisualFrag->VisualInstances[Slot];
+	UInstancedStaticMeshComponent* OldISM = Old.TargetISM.Get();
+	if (!OldISM || !OldISM->IsValidInstance(Old.InstanceIndex)) return false;
+
+	// Compare with what is DRAWN, not with the template. Mesh + material 0 is the pool key: with the same key it would
+	// be the same pool, and changing that one would change every other unit too.
+	if (OldISM->GetStaticMesh() == TemplateISM->GetStaticMesh() && OldISM->GetMaterial(0) == TemplateISM->GetMaterial(0)) return true;
+
+	FTransform ShownTransform;
+	OldISM->GetInstanceTransform(Old.InstanceIndex, ShownTransform, true);
+
+	// The template's shadow was switched off after registration (RemoveAdditionalISMInstances), the drawn part may still
+	// have one: lend the drawn value to the template while the new instance is created.
+	const bool bTemplateCastShadow = TemplateISM->CastShadow;
+	TemplateISM->CastShadow = OldISM->CastShadow;
+	// Take the entry out first, or AssignUnitVisual reuses it (same template) and keeps the old pool.
+	VisualFrag->VisualInstances.RemoveAt(Slot);
+	const int32 NumBefore = VisualFrag->VisualInstances.Num();
+	AssignUnitVisual(Entity, TemplateISM, Unit);
+	TemplateISM->CastShadow = bTemplateCastShadow;
+
+	if (VisualFrag->VisualInstances.Num() != NumBefore + 1 || !VisualFrag->VisualInstances.Last().TargetISM.IsValid())
+	{
+		// Nothing was created: keep the old look.
+		VisualFrag->VisualInstances.Insert(Old, Slot);
+		return false;
+	}
+
+	FMassUnitVisualInstance New = VisualFrag->VisualInstances.Pop();
+	UInstancedStaticMeshComponent* NewISM = New.TargetISM.Get();
+
+	// Same reason as the shadow: the template's collision is off by now, the drawn part's is the right one.
+	NewISM->SetCollisionEnabled(OldISM->GetCollisionEnabled());
+	NewISM->SetCollisionResponseToChannels(OldISM->GetCollisionResponseToChannels());
+	NewISM->SetCollisionObjectType(OldISM->GetCollisionObjectType());
+
+	// Custom data: everything moves over (clocks, move amounts, turret angles, dissolve ...). Not the values that belong
+	// to the new mesh or were just written by AssignUnitVisual: 23 / 24 = mesh bottom / height, 44..71 = team colour,
+	// size and crest. Slots the old part did not have are cleared, a reused instance keeps those of its last owner.
+	const int32 OldNum = OldISM->NumCustomDataFloats;
+	const int32 OldStart = Old.InstanceIndex * OldNum;
+	for (int32 Data = 0; Data < NewISM->NumCustomDataFloats; ++Data)
+	{
+		const bool bOwnedByMesh = Data == 23 || Data == 24
+			|| (Data >= TeamColorCustomDataIndex && Data < TeamColorCustomDataIndex + TeamColorCustomDataNum);
+		if (bOwnedByMesh) continue;
+		const bool bHasOld = Data < OldNum && OldISM->PerInstanceSMCustomData.IsValidIndex(OldStart + Data);
+		NewISM->SetCustomDataValue(New.InstanceIndex, Data, bHasOld ? OldISM->PerInstanceSMCustomData[OldStart + Data] : 0.f, false);
+	}
+
+	// Pose: running tweens are keyed by the template and continue from here. The new instance is shown at once, because
+	// a standing unit is only placed again when it moves or its visibility changes.
+	New.BaseOffset = Old.BaseOffset;
+	New.CurrentRelativeTransform = Old.CurrentRelativeTransform;
+	New.bWasVisible = Old.bWasVisible;
+	NewISM->UpdateInstanceTransform(New.InstanceIndex, ShownTransform, true, true, true);
+	// Same place in the list: some effects treat the first instance as the main mesh.
+	VisualFrag->VisualInstances.Insert(New, Slot);
+
+	ReleasePooledInstanceInternal(OldISM, Old.InstanceIndex, Unit);
+
+	if (FMassAgentCharacteristicsFragment* CharFrag = EntityManager.GetFragmentDataPtr<FMassAgentCharacteristicsFragment>(Entity))
+	{
+		CharFrag->bTransformDirty = true;
+	}
+	return true;
+}
+
 void UUnitVisualManager::RemoveUnitVisual(FMassEntityHandle Entity) {
 	UMassEntitySubsystem* EntitySubsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
 	if (!EntitySubsystem) return;

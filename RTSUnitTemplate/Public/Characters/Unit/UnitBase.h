@@ -490,7 +490,18 @@ public:
 
 	TArray<TFunction<void()>> PendingAfterAttributeInit;
 
-	// Fires when health crosses 25% or 50% thresholds either upwards or downwards.
+	// Allies: the two limits of OnHealthThresholdCrossed as a share of the max health (0..1). Defaults = the old fixed values.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RTSUnitTemplate|HealthThresholds", meta = (ClampMin = "0", ClampMax = "1"))
+	float HighHealthLimit = 0.50f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RTSUnitTemplate|HealthThresholds", meta = (ClampMin = "0", ClampMax = "1"))
+	float LowHealthLimit = 0.25f;
+
+	// Allies: also report the crossings on clients, when the replicated health arrives (for looks). Off = as before.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RTSUnitTemplate|HealthThresholds")
+	bool bReportHealthLimitsOnClients = false;
+
+	// Fires when health crosses LowHealthLimit (25%) or HighHealthLimit (50%) either upwards or downwards.
 	// DidIncrease: true if health rose above the threshold, false if it dropped below it.
 	// LowThreshold: true if 25% threshold is concerned.
 	// HighThreshold: true if 50% threshold is concerned.
