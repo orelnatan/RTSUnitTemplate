@@ -850,11 +850,21 @@ public:
 	/** Allies: terrain rule check. True when the ground suits the footprint; OutReason says why not. */
 	bool IsGroundSuitableForPlacement(float ExtraStepTolerance, FString* OutReason = nullptr) const;
 
+	/** Allies: the same check for the dragged ghost. Tests again only when the ghost moved or turned, or
+	 *  after a second (the navmesh below can change). The server uses the full check. */
+	bool IsGroundSuitableForGhost() const;
+	mutable FVector GhostGroundCenter = FVector::ZeroVector;
+	mutable float GhostGroundYaw = 0.f;
+	mutable double GhostGroundTime = -1.0;
+	mutable bool bGhostGroundSuitable = true;
+
 	/** Allies: the footprint as a box turned with the area: center, half size (X/Y in the area's frame, Z), yaw. */
 	bool GetPlacementFootprint(FVector& OutCenter, FVector& OutHalfSize, float& OutYaw) const;
 
-	/** Allies: first unit / building / build site standing on the footprint, or null. ExtraTolerance widens the leniency. */
-	const AActor* FindPlacementBlocker(float ExtraTolerance = 0.f) const;
+	/** Allies: first unit / building / build site standing on the footprint, or null. ExtraTolerance widens the leniency.
+	 *  bNearbyOnly: units and buildings come from a collision query around the footprint (dragged ghost, asked ten
+	 *  times a second) instead of from the whole map (server, once per drop). */
+	const AActor* FindPlacementBlocker(float ExtraTolerance = 0.f, bool bNearbyOnly = false) const;
 
 	/** Allies: local check - is the whole footprint revealed in this machine's fog of war? */
 	bool IsFootprintRevealedLocally(int32 ViewerTeamId) const;

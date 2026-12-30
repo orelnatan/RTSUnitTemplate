@@ -23,6 +23,7 @@
 #include "Mass/MassActorBindingComponent.h"
 #include "System/PlayerTeamSubsystem.h"
 #include "Core/CollisionUtils.h"
+#include "Engine/OverlapResult.h"
 #include "Components/BoxComponent.h"
 #include "NavModifierComponent.h"
 #include "NavAreas/NavArea_Obstacle.h"
@@ -800,6 +801,26 @@ namespace AlliesPlacement
 		return FFoot(Building->GetMassActorLocation(), FVector2D(R, R), Building->GetActorRotation().Yaw);
 	}
 
+	/** One unit or building stands on the footprint. Flying units never block; a site's own construction
+	 *  unit is covered by the site check in FindPlacementBlocker. */
+	bool UnitBlocks(const AUnitBase* Unit, const FFoot& Own)
+	{
+		if (IsDead(Unit) || Unit->IsUnitFlying() || Unit->IsA(AConstructionUnit::StaticClass()))
+		{
+			return false;
+		}
+		const float Reach = Own.Half.Size();
+		if (Unit->IsA(ABuildingBase::StaticClass()))
+		{
+			const FFoot Other = BuildingFoot(Unit);
+			return FVector2D::Distance(Own.Center, Other.Center) < Reach + Other.Half.Size() && Overlaps(Own, Other);
+		}
+		const FVector Loc = Unit->GetMassActorLocation();
+		const float Radius = Unit->GetCapsuleComponent() ? Unit->GetCapsuleComponent()->GetScaledCapsuleRadius() : 50.f;
+		const FVector2D P(Loc.X, Loc.Y);
+		return FVector2D::Distance(Own.Center, P) < Reach + Radius && Overlaps(Own, P, Radius);
+	}
+
 	/** Nine sample points over the footprint: center, edge middles, corners (slightly inside). */
 	void SamplePoints(const FFoot& Foot, TArray<FVector2D, TInlineAllocator<9>>& Out)
 	{
@@ -828,7 +849,7 @@ bool AWorkArea::GetPlacementFootprint(FVector& OutCenter, FVector& OutHalfSize, 
 	return OutHalfSize.X > 1.f && OutHalfSize.Y > 1.f;
 }
 
-const AActor* AWorkArea::FindPlacementBlocker(float ExtraTolerance) const
+const AActor* AWorkArea::FindPlacementBlocker(float ExtraTolerance, bool bNearbyOnly) const
 {
 	using namespace AlliesPlacement;
 
@@ -843,30 +864,39 @@ const AActor* AWorkArea::FindPlacementBlocker(float ExtraTolerance) const
 	const FFoot Own(Center, FVector2D(FMath::Max(1.f, Half.X - Tol), FMath::Max(1.f, Half.Y - Tol)), Yaw);
 	const float Reach = Own.Half.Size();
 
-	// Units and buildings. Flying units never block; the site's own construction unit is covered by the
-	// site check below.
-	for (TActorIterator<AUnitBase> It(World); It; ++It)
+	// Units and buildings.
+	if (bNearbyOnly)
 	{
-		const AUnitBase* Unit = *It;
-		if (IsDead(Unit) || Unit->IsUnitFlying() || Unit->IsA(AConstructionUnit::StaticClass()))
+		// The dragged ghost asks ten times a second, so it only looks at what stands near it: unit capsules
+		// (Pawn) and the footprint boxes of buildings (WorldDynamic). The padding covers capsules that trail
+		// their Mass position (up to 0.5 s with many units); UnitBlocks then tests the exact position. The
+		// height is generous because the rule is flat (X/Y only).
+		constexpr float Padding = 400.f;
+		constexpr float HalfHeight = 10000.f;
+		FCollisionObjectQueryParams Objects(ECC_Pawn);
+		Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(AlliesPlacementNearby), false);
+		Params.AddIgnoredActor(this);
+		TArray<FOverlapResult> Found;
+		World->OverlapMultiByObjectType(Found, Center, FRotator(0.f, Yaw, 0.f).Quaternion(), Objects,
+			FCollisionShape::MakeBox(FVector(Own.Half.X + Padding, Own.Half.Y + Padding, HalfHeight)), Params);
+		for (const FOverlapResult& Result : Found)
 		{
-			continue;
-		}
-		const FVector Loc = Unit->GetMassActorLocation();
-		if (Unit->IsA(ABuildingBase::StaticClass()))
-		{
-			const FFoot Other = BuildingFoot(Unit);
-			if (FVector2D::Distance(Own.Center, Other.Center) < Reach + Other.Half.Size() && Overlaps(Own, Other))
+			const AUnitBase* Unit = Cast<AUnitBase>(Result.GetActor());
+			if (Unit && UnitBlocks(Unit, Own))
 			{
 				return Unit;
 			}
-			continue;
 		}
-		const float Radius = Unit->GetCapsuleComponent() ? Unit->GetCapsuleComponent()->GetScaledCapsuleRadius() : 50.f;
-		const FVector2D P(Loc.X, Loc.Y);
-		if (FVector2D::Distance(Own.Center, P) < Reach + Radius && Overlaps(Own, P, Radius))
+	}
+	else
+	{
+		for (TActorIterator<AUnitBase> It(World); It; ++It)
 		{
-			return Unit;
+			if (UnitBlocks(*It, Own))
+			{
+				return *It;
+			}
 		}
 	}
 
@@ -968,6 +998,27 @@ bool AWorkArea::IsGroundSuitableForPlacement(float ExtraStepTolerance, FString* 
 		return false;
 	}
 	return true;
+}
+
+bool AWorkArea::IsGroundSuitableForGhost() const
+{
+	UWorld* World = GetWorld();
+	FVector Center, Half;
+	float Yaw = 0.f;
+	if (!World || !GetPlacementFootprint(Center, Half, Yaw))
+	{
+		return true;
+	}
+	const double Now = World->GetTimeSeconds();
+	const bool bStill = Center.Equals(GhostGroundCenter, 1.f) && FMath::Abs(FMath::FindDeltaAngleDegrees(Yaw, GhostGroundYaw)) < 0.1f;
+	if (!bStill || GhostGroundTime < 0.0 || Now - GhostGroundTime >= 1.0)
+	{
+		GhostGroundCenter = Center;
+		GhostGroundYaw = Yaw;
+		GhostGroundTime = Now;
+		bGhostGroundSuitable = IsGroundSuitableForPlacement(0.f);
+	}
+	return bGhostGroundSuitable;
 }
 
 bool AWorkArea::IsFootprintRevealedLocally(int32 ViewerTeamId) const

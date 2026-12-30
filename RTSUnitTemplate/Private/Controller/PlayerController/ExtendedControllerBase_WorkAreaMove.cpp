@@ -1366,7 +1366,7 @@ bool AExtendedControllerBase::IsGhostPlacementBlocked(AWorkArea* Ghost, const AU
 	if (Ghost->bStrictPlacement && !Ghost->bPlaceOnResource)
 	{
 		// Server positions trail the client a little; the extra cm keep a green ghost from being refused.
-		if (Ghost->FindPlacementBlocker(bServerCheck ? 40.f : 0.f))
+		if (Ghost->FindPlacementBlocker(bServerCheck ? 40.f : 0.f, /*bNearbyOnly=*/!bServerCheck))
 		{
 			return true;
 		}
@@ -1375,7 +1375,7 @@ bool AExtendedControllerBase::IsGhostPlacementBlocked(AWorkArea* Ghost, const AU
 	// Extractors sit on resource meshes, which are not flat ground by nature.
 	if ((Ghost->bRequireFlatGround || Ghost->bRequireNavMeshUnderFootprint) && !Ghost->bPlaceOnResource)
 	{
-		if (!Ghost->IsGroundSuitableForPlacement(bServerCheck ? 10.f : 0.f))
+		if (!(bServerCheck ? Ghost->IsGroundSuitableForPlacement(10.f) : Ghost->IsGroundSuitableForGhost()))
 		{
 			return true;
 		}
