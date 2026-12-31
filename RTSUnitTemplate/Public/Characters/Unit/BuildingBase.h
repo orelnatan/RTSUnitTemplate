@@ -48,6 +48,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RTSUnitTemplate)
 	bool HasWaypoint = true;
 
+	/**
+	 * Allies: a dead building still blocks placement (AWorkArea::FindPlacementBlocker) until its actor is removed, so
+	 * nobody builds into a collapsing one. Off = template behaviour: the spot is free at once.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = RTSUnitTemplate)
+	bool bBlocksPlacementWhenDead = false;
+
 	// --- Rally / waypoint line origin (HUD) ---------------------------------
 	// Local-space offset (rotated by the building's actor rotation) from which the rally/waypoint
 	// line is drawn in AHUDBase::DrawSelectedBuildingWaypointLinks. Lets designers lift the line off

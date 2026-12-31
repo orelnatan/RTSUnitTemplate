@@ -256,7 +256,12 @@ void AMassUnitBase::InitializeAdditionalISM(UInstancedStaticMeshComponent* InISM
 	{
 		// Deactivate local rendering/collision immediately to avoid double rendering
 		InISMComponent->SetVisibility(false);
-		InISMComponent->SetCastShadow(false);
+		// Allies: the pooled copy takes its shadow setting from this component (AssignUnitVisual), so switching it off
+		// here left the drawn part without a shadow. The hidden component itself casts none either way.
+		if (!bAdditionalPartsCastShadow)
+		{
+			InISMComponent->SetCastShadow(false);
+		}
 		InISMComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
 	else

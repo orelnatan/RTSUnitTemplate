@@ -214,6 +214,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ISM")
 	TArray<UInstancedStaticMeshComponent*> AdditionalISMComponents;
 
+	/**
+	 * Allies: additional parts (dish, flag, doors, turret...) cast a shadow in the game, each as its own Cast Shadow
+	 * setting says. Off = template behaviour: InitializeAdditionalISM takes the shadow away from all of them.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ISM")
+	bool bAdditionalPartsCastShadow = false;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category= ISM)
 	int32 InstanceIndex = INDEX_NONE;
 

@@ -785,6 +785,13 @@ namespace AlliesPlacement
 			|| (Unit->Attributes && Unit->Attributes->GetHealth() <= 0.f);
 	}
 
+	/** A dead building that still blocks its spot, e.g. while it collapses. */
+	bool IsBlockingRuin(const AUnitBase* Unit)
+	{
+		const ABuildingBase* Building = Cast<ABuildingBase>(Unit);
+		return IsValid(Building) && Building->bBlocksPlacementWhenDead && IsDead(Building);
+	}
+
 	/** Footprint of a placed building: its BoxCollision-tagged box, else its capsule as a square. */
 	FFoot BuildingFoot(const AUnitBase* Building)
 	{
@@ -805,7 +812,7 @@ namespace AlliesPlacement
 	 *  unit is covered by the site check in FindPlacementBlocker. */
 	bool UnitBlocks(const AUnitBase* Unit, const FFoot& Own)
 	{
-		if (IsDead(Unit) || Unit->IsUnitFlying() || Unit->IsA(AConstructionUnit::StaticClass()))
+		if ((IsDead(Unit) && !IsBlockingRuin(Unit)) || Unit->IsUnitFlying() || Unit->IsA(AConstructionUnit::StaticClass()))
 		{
 			return false;
 		}
@@ -886,6 +893,15 @@ const AActor* AWorkArea::FindPlacementBlocker(float ExtraTolerance, bool bNearby
 			if (Unit && UnitBlocks(Unit, Own))
 			{
 				return Unit;
+			}
+		}
+		// Death switches a building's collision off, so the query above misses ruins. This walks buildings only
+		// (never units), and almost all of them drop out at the first check.
+		for (TActorIterator<ABuildingBase> It(World); It; ++It)
+		{
+			if (IsBlockingRuin(*It) && UnitBlocks(*It, Own))
+			{
+				return *It;
 			}
 		}
 	}
